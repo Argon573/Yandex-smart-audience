@@ -1,3 +1,4 @@
+import logging
 import uuid
 from datetime import datetime, timezone
 from typing import Any
@@ -12,7 +13,9 @@ from app.api.errors import ApiError
 from app.api.oauth import authenticate_access_token
 from app.device_adapter.dto import AdapterError, DeviceDescriptor, DeviceState
 from app.deps import in_memory_adapter
+from app.mode_engine.exceptions import EngineError, ModeNotFoundError
 from app.observability.metrics import record_failed_provider_action, record_provider_action
+from app.provider import virtual_modes
 from app.provider.allowlist import is_capability_allowed, is_property_allowed, is_type_allowed
 from app.provider.mapping import (
     to_yandex_action_capability,
@@ -22,6 +25,9 @@ from app.provider.mapping import (
 from app.security.rate_limit import provider_api_limit
 from app.storage.db import get_session
 from app.storage.models import OAuthGrantORM
+
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/v1.0", tags=["provider"])
 CLASSROOM_ID = "9f1b6a2e-0000-4000-8000-000000000001"
 _STATE_KEY_ALIASES = {"thermostat": "thermostat_mode"}
@@ -162,6 +168,11 @@ async def discovery(
             continue
         public_descriptor = _public_descriptor(descriptor)
         devices.append(to_yandex_device(public_descriptor, CLASSROOM_ID))
+    # виртуальные переключатели режимов («Алиса, включи режим лекция»)
+    for descriptor in virtual_modes.descriptors():
+        if not _published(descriptor):
+            continue
+        devices.append(to_yandex_device(_public_descriptor(descriptor), CLASSROOM_ID))
     return {
         "request_id": _request_id(request),
         "payload": {"user_id": identity.user_id, "devices": devices},
@@ -180,6 +191,10 @@ async def query(
     states = await in_memory_adapter.read(requested)
     devices: list[dict[str, Any]] = []
     for device_id in requested:
+        virtual = virtual_modes.descriptor(device_id)
+        if virtual is not None:
+            devices.append(to_yandex_query_state(virtual_modes.read_state(device_id), virtual))
+            continue
         descriptor = descriptors.get(device_id)
         if descriptor is None or not _published(descriptor):
             devices.append({"id": device_id, "error_code": "DEVICE_NOT_FOUND"})
@@ -202,6 +217,9 @@ async def action(
     descriptors = await _descriptors()
     results: list[dict[str, Any]] = []
     for requested in body.payload.devices:
+        if virtual_modes.is_virtual(requested.id):
+            results.append(await _apply_mode_action(request, requested))
+            continue
         descriptor = descriptors.get(requested.id)
         if descriptor is None or not _published(descriptor):
             results.append(_failed_capabilities(requested, "DEVICE_NOT_FOUND"))
@@ -280,6 +298,84 @@ async def action(
         )
 
     return {"request_id": _request_id(request), "payload": {"devices": results}}
+
+
+async def _apply_mode_action(request: Request, requested: ActionDevice) -> dict[str, Any]:
+    """Включение виртуального переключателя = запуск режима через движок.
+
+    Выключение гасит только индикатор в приложении Алисы: режим остаётся
+    применённым, пока не запущен другой. Ошибки движка (предусловие не
+    выполнено, идёт другой запуск) уходят в платформу как action ERROR.
+    """
+    mode_id = virtual_modes.mode_id_of(requested.id)
+    if mode_id is None:  # is_virtual() выше — защита от рассинхрона
+        return _failed_capabilities(requested, "DEVICE_NOT_FOUND")
+
+    if not requested.capabilities:
+        return _failed_capabilities(requested, "INVALID_ACTION")
+    for capability in requested.capabilities:
+        if (
+            capability.type != "devices.capabilities.on_off"
+            or capability.state.instance != "on"
+            or not isinstance(capability.state.value, bool)
+        ):
+            return _failed_capabilities(requested, "INVALID_ACTION")
+
+    desired = all(capability.state.value for capability in requested.capabilities)
+    if not desired:
+        state = virtual_modes.set_on(requested.id, False)
+        _record_voice_action(request, requested.id, {"on": False}, state)
+        return _mode_result(requested, state)
+
+    try:
+        await virtual_modes.launch(mode_id, CLASSROOM_ID)
+    except ModeNotFoundError:
+        return _failed_capabilities(requested, "INVALID_ACTION")
+    except EngineError as exc:
+        logger.warning(
+            "voice mode launch rejected: mode=%s code=%s", mode_id, exc.code
+        )
+        return _failed_capabilities(requested, _mode_error(exc))
+    except Exception:
+        logger.exception("voice mode launch failed: mode=%s", mode_id)
+        return _failed_capabilities(requested, "INTERNAL_ERROR")
+
+    state = virtual_modes.set_on(requested.id, True)
+    _record_voice_action(request, requested.id, {"on": True}, state)
+    return _mode_result(requested, state)
+
+
+def _mode_result(device: ActionDevice, state: DeviceState) -> dict[str, Any]:
+    updated_at = state.updated_at.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    return {
+        "id": device.id,
+        "capabilities": [
+            to_yandex_action_capability(
+                capability.type,
+                capability.state.instance,
+                state.state.get("on", False),
+                status="DONE",
+                updated_at=updated_at,
+            )
+            for capability in device.capabilities
+        ],
+    }
+
+
+def _mode_error(exc: EngineError) -> str:
+    """Код ошибки платформы для отказа движка режимов."""
+    if exc.code == "run_in_progress":
+        return "DEVICE_BUSY"
+    if exc.code in {
+        "precondition_failed",
+        "warnings_unacked",
+        "preview_expired",
+        "preview_stale",
+        "not_found",
+    }:
+        # состояние изменилось / прибор не отвечает — повтор команды осмыслен
+        return "INVALID_ACTION"
+    return "INTERNAL_ERROR"
 
 
 def _failed_capabilities(device: ActionDevice, error_code: str) -> dict[str, Any]:

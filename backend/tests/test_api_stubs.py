@@ -1,6 +1,7 @@
 from fastapi.testclient import TestClient
 from urllib.parse import parse_qs, urlsplit
 import re
+import time
 from tests.conftest import wait_for_run
 
 MODE_IDS = {"arrival", "lecture", "hybrid", "break", "finish"}
@@ -222,7 +223,7 @@ def test_yandex_discovery_shape(client: TestClient, provider_auth: dict[str, str
     body = response.json()
     assert body["request_id"] == "f0e1d2c3"
     devices = body["payload"]["devices"]
-    assert len(devices) == 12
+    assert len(devices) == 17  # 12 приборов + 5 виртуальных переключателей режимов
     by_id = {device["id"]: device for device in devices}
     assert by_id["D01"]["type"] == "devices.types.light"
     assert by_id["D01"]["capabilities"]
@@ -231,6 +232,10 @@ def test_yandex_discovery_shape(client: TestClient, provider_auth: dict[str, str
     assert "capabilities" not in by_id["D09"]
     assert by_id["D09"]["device_info"]["manufacturer"] == "Smart Classroom"
     assert by_id["D09"]["custom_data"]["classroom_id"]
+    assert by_id["MODE-lecture"]["type"] == "devices.types.switch"
+    assert by_id["MODE-lecture"]["name"] == "Режим Лекция"
+    assert by_id["MODE-lecture"]["capabilities"][0]["type"] == "devices.capabilities.on_off"
+    assert by_id["MODE-lecture"]["room"] == "Преподавательская"
 
 
 def test_yandex_access_token_requires_control_scope(
@@ -400,6 +405,71 @@ def test_yandex_voice_actions_mutate_simulator_and_are_logged(
     assert log["items"][0]["request_id"] == "voice-5"
     assert "provider_actions_total 6" in client.get("/metrics").text
     assert client.get("/api/v1/operator/summary").json()["voice"]["actions_total"] == 6
+
+
+def test_yandex_voice_mode_switch_launches_catalog_run(
+    client: TestClient, provider_auth: dict[str, str]
+) -> None:
+    """«Алиса, включи режим лекция» → настоящий run mode_engine, а не просто on/off."""
+
+    def switch(value: bool) -> dict:
+        response = client.post(
+            "/v1.0/user/devices/action",
+            headers={**provider_auth, "X-Request-Id": f"mode-switch-{value}"},
+            json={
+                "payload": {
+                    "devices": [
+                        {
+                            "id": "MODE-lecture",
+                            "capabilities": [
+                                {
+                                    "type": "devices.capabilities.on_off",
+                                    "state": {"instance": "on", "value": value},
+                                }
+                            ],
+                        }
+                    ]
+                }
+            },
+        )
+        assert response.status_code == 200, response.text
+        return response.json()["payload"]["devices"][0]["capabilities"][0]["state"]
+
+    on_state = switch(True)
+    assert on_state["action_result"]["status"] == "DONE"
+
+    # run пишется в журнал фоновой задачей — ждём появления
+    deadline = time.monotonic() + 5
+    runs = client.get("/api/v1/runs").json()
+    while runs["total"] == 0 and time.monotonic() < deadline:
+        time.sleep(0.01)
+        runs = client.get("/api/v1/runs").json()
+    assert runs["total"] == 1
+    run = wait_for_run(client, runs["items"][0]["id"])
+    assert run["mode_id"] == "lecture"
+    assert run["status"] == "applied"
+    assert run["requested_by"]["display_name"] == "Алиса"
+    assert run["counters"]["error"] == 0
+
+    queried = client.post(
+        "/v1.0/user/devices/query",
+        headers={**provider_auth, "X-Request-Id": "mode-query"},
+        json={"devices": [{"id": "MODE-lecture"}]},
+    ).json()["payload"]["devices"][0]
+    assert queried["capabilities"][0]["state"]["instance"] == "on"
+    assert queried["capabilities"][0]["state"]["value"] is True
+
+    # выключение гасит индикатор, но не откатывает применённый режим
+    off_state = switch(False)
+    assert off_state["action_result"]["status"] == "DONE"
+    assert client.get("/api/v1/runs").json()["total"] == 1
+
+    off_query = client.post(
+        "/v1.0/user/devices/query",
+        headers={**provider_auth, "X-Request-Id": "mode-query-off"},
+        json={"devices": [{"id": "MODE-lecture"}]},
+    ).json()["payload"]["devices"][0]
+    assert off_query["capabilities"][0]["state"]["value"] is False
 
 
 def test_yandex_action_returns_device_errors_without_mutation(

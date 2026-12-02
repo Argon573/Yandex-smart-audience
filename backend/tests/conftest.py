@@ -18,6 +18,7 @@ from sqlalchemy import delete
 from app.deps import engine, run_repository
 from app.main import app
 from app.observability.metrics import reset_provider_actions
+from app.provider import virtual_modes
 from app.security.rate_limit import reset_rate_limits
 from app.config import settings
 from app.storage.db import SessionLocal
@@ -115,6 +116,7 @@ def _reset_simulator_state():
     """Чистый старт: seed + без faults + пустой журнал в памяти и в БД (AC-02)."""
     engine._reset_all()
     reset_provider_actions()
+    virtual_modes.reset()
     app.state.voice_commands = []
     _clear_run_db()
     old_settings = (
@@ -154,6 +156,7 @@ def _reset_simulator_state():
     ) = old_settings
     engine._reset_all()
     reset_provider_actions()
+    virtual_modes.reset()
     app.state.voice_commands = []
     _clear_run_db()
 

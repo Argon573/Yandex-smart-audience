@@ -3,6 +3,7 @@ types:
   - devices.types.light
   - devices.types.media_device
   - devices.types.openable.curtain
+  - devices.types.switch
   - devices.types.thermostat.ac
   - devices.types.sensor.climate
   - devices.types.sensor.illumination
