@@ -4,7 +4,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,41 +27,65 @@ CLASSROOM_ID = "9f1b6a2e-0000-4000-8000-000000000001"
 _STATE_KEY_ALIASES = {"thermostat": "thermostat_mode"}
 
 
-class StrictModel(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class ProviderModel(BaseModel):
+    """Схемы запроса платформы Яндекса.
+
+    Лишние поля игнорируем: платформа может прислать сверх документации
+    (например request_id в теле), а строгий запрет ронял action с 400
+    до выполнения команды. Семантику (instance, диапазоны) проверяет
+    обработчик ниже, здесь — только форма.
+    """
+
+    model_config = ConfigDict(extra="ignore")
 
 
-class QueryDevice(StrictModel):
+class QueryDevice(ProviderModel):
     id: str
-    custom_data: dict[str, Any] = Field(default_factory=dict)
+    custom_data: dict[str, Any] | None = None
 
 
-class QueryRequest(StrictModel):
-    devices: list[QueryDevice]
+class QueryRequest(ProviderModel):
+    devices: list[QueryDevice] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _accept_body_with_payload(cls, data: Any) -> Any:
+        """Симметрия к action: принять и тело без обёртки, и с ней."""
+        if isinstance(data, dict) and "devices" not in data and isinstance(data.get("payload"), dict):
+            return data["payload"]
+        return data
 
 
-class ActionState(StrictModel):
+class ActionState(ProviderModel):
     instance: str
-    value: Any
+    value: Any = None
 
 
-class ActionCapability(StrictModel):
+class ActionCapability(ProviderModel):
     type: str
     state: ActionState
 
 
-class ActionDevice(StrictModel):
+class ActionDevice(ProviderModel):
     id: str
-    custom_data: dict[str, Any] = Field(default_factory=dict)
-    capabilities: list[ActionCapability] = Field(min_length=1)
+    custom_data: dict[str, Any] | None = None
+    capabilities: list[ActionCapability] = Field(default_factory=list)
 
 
-class ActionPayload(StrictModel):
-    devices: list[ActionDevice]
+class ActionPayload(ProviderModel):
+    devices: list[ActionDevice] = Field(default_factory=list)
 
 
-class ActionRequest(StrictModel):
+class ActionRequest(ProviderModel):
     payload: ActionPayload
+
+    @model_validator(mode="before")
+    @classmethod
+    def _accept_body_without_payload(cls, data: Any) -> Any:
+        """Платформа может прислать тело как у query — без обёртки payload."""
+        if isinstance(data, dict) and "payload" not in data and "devices" in data:
+            return {"payload": {"devices": data["devices"]}}
+        return data
 
 
 def _request_id(request: Request) -> str:

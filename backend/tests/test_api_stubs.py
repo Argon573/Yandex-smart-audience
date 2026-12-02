@@ -286,6 +286,68 @@ def test_yandex_query_and_action_shape(
     assert action.json()["payload"] == {"devices": []}
 
 
+def test_yandex_action_tolerates_platform_extras(
+    client: TestClient, provider_auth: dict[str, str]
+) -> None:
+    """Платформа может прислать поля сверх документации — это не должно ронять 400."""
+    on_off = {"type": "devices.capabilities.on_off", "state": {"instance": "on", "value": True}}
+
+    # лишнее поле верхнего уровня + custom_data: null (как в реальном запросе Яндекса)
+    with_extras = client.post(
+        "/v1.0/user/devices/action",
+        headers={**provider_auth, "X-Request-Id": "action-extras"},
+        json={
+            "payload": {
+                "devices": [
+                    {"id": "D04", "custom_data": None, "capabilities": [on_off]},
+                ]
+            },
+            "request_id": "platform-generated",
+        },
+    )
+    assert with_extras.status_code == 200
+    assert (
+        with_extras.json()["payload"]["devices"][0]["capabilities"][0]["state"]["action_result"][
+            "status"
+        ]
+        == "DONE"
+    )
+
+    # лишнее поле внутри умения
+    cap_extra = client.post(
+        "/v1.0/user/devices/action",
+        headers={**provider_auth, "X-Request-Id": "action-cap-extra"},
+        json={
+            "payload": {
+                "devices": [
+                    {
+                        "id": "D04",
+                        "capabilities": [{**on_off, "retrievable": True}],
+                    }
+                ]
+            }
+        },
+    )
+    assert cap_extra.status_code == 200
+
+    # тело без обёртки payload (в стиле query)
+    no_wrapper = client.post(
+        "/v1.0/user/devices/action",
+        headers={**provider_auth, "X-Request-Id": "action-no-wrapper"},
+        json={"devices": [{"id": "D04", "capabilities": [on_off]}]},
+    )
+    assert no_wrapper.status_code == 200
+
+    # query с обёрткой payload — симметричная толерантность
+    query_wrapped = client.post(
+        "/v1.0/user/devices/query",
+        headers={**provider_auth, "X-Request-Id": "query-wrapped"},
+        json={"payload": {"devices": [{"id": "D04"}]}, "request_id": "platform-generated"},
+    )
+    assert query_wrapped.status_code == 200
+    assert query_wrapped.json()["payload"]["devices"][0]["id"] == "D04"
+
+
 def test_yandex_voice_actions_mutate_simulator_and_are_logged(
     client: TestClient, provider_auth: dict[str, str]
 ) -> None:
@@ -385,12 +447,24 @@ def test_yandex_action_returns_device_errors_without_mutation(
 def test_yandex_invalid_request_shape_is_400(
     client: TestClient, provider_auth: dict[str, str]
 ) -> None:
+    """Действительно битое тело (не-массив, не-объект) всё ещё отклоняется.
+
+    Лишние поля и пустой capabilities при этом не ошибка — см.
+    test_yandex_action_tolerates_platform_extras.
+    """
     response = client.post(
         "/v1.0/user/devices/action",
         headers={**provider_auth, "X-Request-Id": "malformed"},
-        json={"payload": {"devices": [{"id": "D01"}]}}
+        json={"payload": {"devices": "not-an-array"}},
     )
     assert response.status_code == 400
+
+    not_an_object = client.post(
+        "/v1.0/user/devices/action",
+        headers={**provider_auth, "X-Request-Id": "malformed-2"},
+        json={"payload": "not-an-object"},
+    )
+    assert not_an_object.status_code == 400
 
 
 def test_yandex_head_check(client: TestClient, provider_auth: dict[str, str]) -> None:

@@ -1,3 +1,4 @@
+import logging
 from typing import Any
 
 from fastapi import Header, Request
@@ -5,6 +6,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
+
+logger = logging.getLogger(__name__)
 
 # Реестр кодов (Часть 2, §1.2): code -> (HTTP статус, сообщение по умолчанию, retryable)
 ERROR_REGISTRY: dict[str, tuple[int, str, bool]] = {
@@ -175,6 +178,15 @@ async def validation_error_handler(
     errors = exc.errors()
     first = errors[0] if errors else {}
     path = ".".join(str(part) for part in first.get("loc", []) if part != "body")
+    # Пишем путь в лог: платформа Яндекса отбрасывает тело ответа,
+    # и без этой строки причину 400 приходилось искать вслепую.
+    logger.warning(
+        "validation rejected: method=%s path=%s error_path=%s msg=%s",
+        request.method,
+        request.url.path,
+        path,
+        first.get("msg", ""),
+    )
     _, message, retryable = ERROR_REGISTRY["validation_error"]
     return JSONResponse(
         status_code=400,
