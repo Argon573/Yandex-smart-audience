@@ -121,7 +121,7 @@ def seed_descriptors() -> list[DeviceDescriptor]:
             "devices.types.thermostat.ac",
             [
                 _on_off(),
-                _range("temperature", 16, 30, "temperature.unit.celsius"),
+                _range("temperature", 16, 30, "unit.temperature.celsius"),
                 _mode("thermostat", ["auto", "cool", "heat", "fan_only", "dry", "eco"]),
                 _mode("fan_speed", ["auto", "high", "low", "medium", "quiet", "turbo"]),
             ],
