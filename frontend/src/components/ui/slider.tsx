@@ -29,7 +29,7 @@ export function Slider({
       disabled={disabled}
       onChange={(e) => onValueChange(Number(e.target.value))}
       className={cn(
-        'h-2 w-full cursor-pointer appearance-none rounded-full bg-alice-surface-2 accent-alice-violet disabled:opacity-50',
+        'h-2 w-full cursor-pointer appearance-none rounded-full bg-gray-200 accent-app-blue disabled:opacity-50',
         className,
       )}
     />

@@ -1,4 +1,3 @@
-import { X } from 'lucide-react'
 import type { ReactNode } from 'react'
 
 import { Button } from '@/components/ui/button'
@@ -26,37 +25,26 @@ export function Dialog({
   if (!open) return null
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <button
-        type="button"
-        aria-label="Закрыть"
-        className="absolute inset-0 bg-[#05020f]/70 backdrop-blur-sm"
-        onClick={onClose}
-      />
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-4 sm:items-center">
+      <button type="button" aria-label="Закрыть" className="absolute inset-0" onClick={onClose} />
       <div
         role="dialog"
         aria-modal="true"
         className={cn(
-          'glass relative z-10 flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl alice-glow',
+          'relative z-10 w-full max-w-md rounded-3xl bg-white p-5 shadow-xl',
           className,
         )}
       >
-        <div className="flex items-start justify-between gap-4 border-b border-white/10 px-6 py-5">
-          <div>
-            <h2 className="text-xl font-semibold text-alice-text">{title}</h2>
-            {description ? (
-              <p className="mt-1 text-sm text-alice-muted">{description}</p>
-            ) : null}
-          </div>
-          <Button variant="ghost" size="sm" onClick={onClose} aria-label="Закрыть окно">
-            <X className="h-4 w-4" />
-          </Button>
-        </div>
-        <div className="overflow-y-auto px-6 py-5">{children}</div>
+        <h2 className="text-lg font-bold text-app-text">{title}</h2>
+        {description ? <p className="mt-1 text-sm text-app-muted">{description}</p> : null}
+        <div className="mt-4">{children}</div>
         {footer ? (
-          <div className="flex items-center justify-end gap-3 border-t border-white/10 px-6 py-4">
-            {footer}
-          </div>
+          <div className="mt-5 flex flex-col gap-2 sm:flex-row-reverse sm:justify-start">{footer}</div>
+        ) : null}
+        {!footer ? (
+          <Button variant="ghost" className="mt-3 w-full" onClick={onClose}>
+            Закрыть
+          </Button>
         ) : null}
       </div>
     </div>
