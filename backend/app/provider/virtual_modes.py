@@ -49,7 +49,8 @@ _DESCRIPTORS: dict[str, DeviceDescriptor] = {
     for mode in MODES
 }
 
-_states: dict[str, DeviceState] = {}
+_active_mode_id: str | None = None
+_active_mode_updated_at = datetime.now(timezone.utc)
 
 
 def _now() -> datetime:
@@ -58,14 +59,9 @@ def _now() -> datetime:
 
 def reset() -> None:
     """Вернуть переключатели в исходное состояние (тесты, рестарт процесса)."""
-    _states.clear()
-    for device_id in _DESCRIPTORS:
-        _states[device_id] = DeviceState(
-            device_id=device_id,
-            state={"on": False},
-            updated_at=_now(),
-            source="voice",
-        )
+    global _active_mode_id, _active_mode_updated_at
+    _active_mode_id = None
+    _active_mode_updated_at = _now()
 
 
 reset()
@@ -93,21 +89,35 @@ def mode_id_of(device_id: str) -> str | None:
 
 
 def read_state(device_id: str) -> DeviceState:
-    state = _states.get(device_id)
-    if state is None:
+    mode_id = mode_id_of(device_id)
+    if mode_id is None:
         raise KeyError(device_id)
-    return state.model_copy(deep=True)
+    return DeviceState(
+        device_id=device_id,
+        state={"on": mode_id == _active_mode_id},
+        updated_at=_active_mode_updated_at,
+        source="voice",
+    )
 
 
-def set_on(device_id: str, value: bool) -> DeviceState:
-    current = _states.get(device_id)
-    if current is None:
+def set_active(mode_id: str | None) -> None:
+    """Установить единственный активный режим; None — выключить все."""
+    global _active_mode_id, _active_mode_updated_at
+    if mode_id is not None and get_mode(mode_id) is None:
+        raise KeyError(mode_id)
+    if mode_id != _active_mode_id:
+        _active_mode_updated_at = _now()
+    _active_mode_id = mode_id
+
+
+def deactivate(device_id: str) -> DeviceState:
+    """Выключить режим только если именно он активен; старый off не сбивает новый."""
+    mode_id = mode_id_of(device_id)
+    if mode_id is None:
         raise KeyError(device_id)
-    updated = current.model_copy(deep=True)
-    updated.state = {"on": value}
-    updated.updated_at = _now()
-    _states[device_id] = updated
-    return updated.model_copy(deep=True)
+    if _active_mode_id == mode_id:
+        set_active(None)
+    return read_state(device_id)
 
 
 async def launch(mode_id: str, classroom_id: str) -> Run:
@@ -134,6 +144,7 @@ async def launch(mode_id: str, classroom_id: str) -> Run:
                 requested_by={"id": "voice", "display_name": "Алиса", "role": "voice"},
                 background=True,
             )
+            set_active(mode_id)
             return run
         except EngineError as exc:
             if exc.code != "preview_stale":

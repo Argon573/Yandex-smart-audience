@@ -17,6 +17,7 @@ from app.mode_engine.catalog import get_mode
 from app.mode_engine.engine import compute_preview_hash
 from app.mode_engine.exceptions import EngineError, ModeNotFoundError
 from app.mode_engine.models import Counters, Run, RunStep
+from app.provider import virtual_modes
 from app.security.internal_auth import require_internal_user
 
 router = APIRouter(
@@ -315,6 +316,9 @@ async def create_run(
 
     if not created:
         response.status_code = 200  # идемпотентный повтор (Часть 2, §1, §3.3)
+    else:
+        # Синхронизируем виртуальные переключатели Алисы с любым запуском из панели.
+        virtual_modes.set_active(body.mode_id)
     return _run_payload(run)
 
 
