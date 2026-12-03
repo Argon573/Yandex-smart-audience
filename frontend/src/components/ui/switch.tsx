@@ -26,9 +26,7 @@ export function Switch({ checked, onCheckedChange, disabled, id, label }: Switch
         onClick={() => onCheckedChange(!checked)}
         className={cn(
           'relative h-6 w-11 rounded-full border transition',
-          checked
-            ? 'border-alice-violet bg-alice-violet alice-glow'
-            : 'border-alice-border bg-alice-surface',
+          checked ? 'border-app-purple bg-app-purple' : 'border-app-border bg-gray-200',
         )}
       >
         <span
@@ -38,7 +36,7 @@ export function Switch({ checked, onCheckedChange, disabled, id, label }: Switch
           )}
         />
       </button>
-      {label ? <span className="text-sm text-alice-text">{label}</span> : null}
+      {label ? <span className="text-sm text-app-text">{label}</span> : null}
     </label>
   )
 }

@@ -33,7 +33,7 @@ export function subscribeRunEvents(
   void (async () => {
     try {
       const response = await authenticatedFetch(
-        `/api/v1/runs/${runId}/events`,
+        `${import.meta.env.VITE_API_BASE_URL ?? ''}/api/v1/runs/${runId}/events`,
         { signal: controller.signal, headers: { Accept: 'text/event-stream' } },
         true,
       )
