@@ -1,6 +1,7 @@
 from fastapi.testclient import TestClient
 from urllib.parse import parse_qs, urlsplit
 import re
+import time
 from tests.conftest import wait_for_run
 
 MODE_IDS = {"arrival", "lecture", "hybrid", "break", "finish"}
@@ -222,7 +223,7 @@ def test_yandex_discovery_shape(client: TestClient, provider_auth: dict[str, str
     body = response.json()
     assert body["request_id"] == "f0e1d2c3"
     devices = body["payload"]["devices"]
-    assert len(devices) == 12
+    assert len(devices) == 17  # 12 приборов + 5 виртуальных переключателей режимов
     by_id = {device["id"]: device for device in devices}
     assert by_id["D01"]["type"] == "devices.types.light"
     assert by_id["D01"]["capabilities"]
@@ -231,6 +232,36 @@ def test_yandex_discovery_shape(client: TestClient, provider_auth: dict[str, str
     assert "capabilities" not in by_id["D09"]
     assert by_id["D09"]["device_info"]["manufacturer"] == "Smart Classroom"
     assert by_id["D09"]["custom_data"]["classroom_id"]
+    assert by_id["MODE-lecture"]["type"] == "devices.types.switch"
+    assert by_id["MODE-lecture"]["name"] == "Режим Лекция"
+    assert by_id["MODE-lecture"]["capabilities"][0]["type"] == "devices.capabilities.on_off"
+    assert by_id["MODE-lecture"]["room"] == "Преподавательская"
+
+
+def test_yandex_access_token_requires_control_scope(
+    client: TestClient, provider_auth_wrong_scope: dict[str, str]
+) -> None:
+    response = client.get(
+        "/v1.0/user/devices",
+        headers={**provider_auth_wrong_scope, "X-Request-Id": "wrong-scope"},
+    )
+    assert response.status_code == 401
+    assert response.json()["error"]["details"]["error"] == "invalid_token"
+
+
+def test_yandex_provider_api_is_rate_limited(
+    client: TestClient, provider_auth: dict[str, str], monkeypatch
+) -> None:
+    from app.security import rate_limit
+
+    monkeypatch.setattr(rate_limit, "PROVIDER_API_MAX_REQUESTS", 2)
+    headers = {**provider_auth, "X-Request-Id": "provider-rate-limit"}
+    for _ in range(2):
+        assert client.get("/v1.0/user/devices", headers=headers).status_code == 200
+
+    limited = client.get("/v1.0/user/devices", headers=headers)
+    assert limited.status_code == 429
+    assert limited.headers["retry-after"]
 
 
 def test_yandex_query_and_action_shape(
@@ -258,6 +289,68 @@ def test_yandex_query_and_action_shape(
     )
     assert action.status_code == 200
     assert action.json()["payload"] == {"devices": []}
+
+
+def test_yandex_action_tolerates_platform_extras(
+    client: TestClient, provider_auth: dict[str, str]
+) -> None:
+    """Платформа может прислать поля сверх документации — это не должно ронять 400."""
+    on_off = {"type": "devices.capabilities.on_off", "state": {"instance": "on", "value": True}}
+
+    # лишнее поле верхнего уровня + custom_data: null (как в реальном запросе Яндекса)
+    with_extras = client.post(
+        "/v1.0/user/devices/action",
+        headers={**provider_auth, "X-Request-Id": "action-extras"},
+        json={
+            "payload": {
+                "devices": [
+                    {"id": "D04", "custom_data": None, "capabilities": [on_off]},
+                ]
+            },
+            "request_id": "platform-generated",
+        },
+    )
+    assert with_extras.status_code == 200
+    assert (
+        with_extras.json()["payload"]["devices"][0]["capabilities"][0]["state"]["action_result"][
+            "status"
+        ]
+        == "DONE"
+    )
+
+    # лишнее поле внутри умения
+    cap_extra = client.post(
+        "/v1.0/user/devices/action",
+        headers={**provider_auth, "X-Request-Id": "action-cap-extra"},
+        json={
+            "payload": {
+                "devices": [
+                    {
+                        "id": "D04",
+                        "capabilities": [{**on_off, "retrievable": True}],
+                    }
+                ]
+            }
+        },
+    )
+    assert cap_extra.status_code == 200
+
+    # тело без обёртки payload (в стиле query)
+    no_wrapper = client.post(
+        "/v1.0/user/devices/action",
+        headers={**provider_auth, "X-Request-Id": "action-no-wrapper"},
+        json={"devices": [{"id": "D04", "capabilities": [on_off]}]},
+    )
+    assert no_wrapper.status_code == 200
+
+    # query с обёрткой payload — симметричная толерантность
+    query_wrapped = client.post(
+        "/v1.0/user/devices/query",
+        headers={**provider_auth, "X-Request-Id": "query-wrapped"},
+        json={"payload": {"devices": [{"id": "D04"}]}, "request_id": "platform-generated"},
+    )
+    assert query_wrapped.status_code == 200
+    assert query_wrapped.json()["payload"]["devices"][0]["id"] == "D04"
 
 
 def test_yandex_voice_actions_mutate_simulator_and_are_logged(
@@ -314,6 +407,71 @@ def test_yandex_voice_actions_mutate_simulator_and_are_logged(
     assert client.get("/api/v1/operator/summary").json()["voice"]["actions_total"] == 6
 
 
+def test_yandex_voice_mode_switch_launches_catalog_run(
+    client: TestClient, provider_auth: dict[str, str]
+) -> None:
+    """«Алиса, включи режим лекция» → настоящий run mode_engine, а не просто on/off."""
+
+    def switch(value: bool) -> dict:
+        response = client.post(
+            "/v1.0/user/devices/action",
+            headers={**provider_auth, "X-Request-Id": f"mode-switch-{value}"},
+            json={
+                "payload": {
+                    "devices": [
+                        {
+                            "id": "MODE-lecture",
+                            "capabilities": [
+                                {
+                                    "type": "devices.capabilities.on_off",
+                                    "state": {"instance": "on", "value": value},
+                                }
+                            ],
+                        }
+                    ]
+                }
+            },
+        )
+        assert response.status_code == 200, response.text
+        return response.json()["payload"]["devices"][0]["capabilities"][0]["state"]
+
+    on_state = switch(True)
+    assert on_state["action_result"]["status"] == "DONE"
+
+    # run пишется в журнал фоновой задачей — ждём появления
+    deadline = time.monotonic() + 5
+    runs = client.get("/api/v1/runs").json()
+    while runs["total"] == 0 and time.monotonic() < deadline:
+        time.sleep(0.01)
+        runs = client.get("/api/v1/runs").json()
+    assert runs["total"] == 1
+    run = wait_for_run(client, runs["items"][0]["id"])
+    assert run["mode_id"] == "lecture"
+    assert run["status"] == "applied"
+    assert run["requested_by"]["display_name"] == "Алиса"
+    assert run["counters"]["error"] == 0
+
+    queried = client.post(
+        "/v1.0/user/devices/query",
+        headers={**provider_auth, "X-Request-Id": "mode-query"},
+        json={"devices": [{"id": "MODE-lecture"}]},
+    ).json()["payload"]["devices"][0]
+    assert queried["capabilities"][0]["state"]["instance"] == "on"
+    assert queried["capabilities"][0]["state"]["value"] is True
+
+    # выключение гасит индикатор, но не откатывает применённый режим
+    off_state = switch(False)
+    assert off_state["action_result"]["status"] == "DONE"
+    assert client.get("/api/v1/runs").json()["total"] == 1
+
+    off_query = client.post(
+        "/v1.0/user/devices/query",
+        headers={**provider_auth, "X-Request-Id": "mode-query-off"},
+        json={"devices": [{"id": "MODE-lecture"}]},
+    ).json()["payload"]["devices"][0]
+    assert off_query["capabilities"][0]["state"]["value"] is False
+
+
 def test_yandex_action_returns_device_errors_without_mutation(
     client: TestClient, provider_auth: dict[str, str]
 ) -> None:
@@ -359,12 +517,24 @@ def test_yandex_action_returns_device_errors_without_mutation(
 def test_yandex_invalid_request_shape_is_400(
     client: TestClient, provider_auth: dict[str, str]
 ) -> None:
+    """Действительно битое тело (не-массив, не-объект) всё ещё отклоняется.
+
+    Лишние поля и пустой capabilities при этом не ошибка — см.
+    test_yandex_action_tolerates_platform_extras.
+    """
     response = client.post(
         "/v1.0/user/devices/action",
         headers={**provider_auth, "X-Request-Id": "malformed"},
-        json={"payload": {"devices": [{"id": "D01"}]}}
+        json={"payload": {"devices": "not-an-array"}},
     )
     assert response.status_code == 400
+
+    not_an_object = client.post(
+        "/v1.0/user/devices/action",
+        headers={**provider_auth, "X-Request-Id": "malformed-2"},
+        json={"payload": "not-an-object"},
+    )
+    assert not_an_object.status_code == 400
 
 
 def test_yandex_head_check(client: TestClient, provider_auth: dict[str, str]) -> None:
@@ -372,6 +542,18 @@ def test_yandex_head_check(client: TestClient, provider_auth: dict[str, str]) ->
         "/v1.0/", headers={**provider_auth, "X-Request-Id": "head"}
     )
     assert response.status_code == 200
+
+
+def test_yandex_head_check_is_available_without_auth_or_request_id(
+    client: TestClient,
+) -> None:
+    response = client.head("/v1.0")
+    assert response.status_code == 200
+    assert response.content == b""
+
+    slash_response = client.head("/v1.0/")
+    assert slash_response.status_code == 200
+    assert slash_response.content == b""
 
 
 def test_oauth_token_shape(client: TestClient) -> None:

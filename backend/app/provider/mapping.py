@@ -1,12 +1,69 @@
 from typing import Any
 
-from app.device_adapter.dto import DeviceDescriptor, DeviceState
+from app.device_adapter.dto import CapabilitySpec, DeviceDescriptor, DeviceState, PropertySpec
 
 _ROOM_NAMES = {
     "Z1": "Преподавательская",
     "Z2": "Студенческая",
     "Z3": "Сервисная",
 }
+
+#: единицы измерения float-свойств по списку функций платформы умного дома
+_FLOAT_UNITS = {
+    "temperature": "unit.temperature.celsius",
+    "humidity": "unit.percent",
+    "illumination": "unit.illumination.lux",
+}
+
+#: допустимые события event-свойств (та же причина, что и у режимов mode)
+_EVENT_VALUES = {
+    "motion": ("detected", "not_detected"),
+    "open": ("opened", "closed"),
+}
+
+
+def _capability_parameters(capability: CapabilitySpec) -> dict[str, Any]:
+    """Параметры умения discovery-ответа Яндекса.
+
+    Внутри адаптера min/max/precision и supported_modes лежат плоско — на них
+    опирается валидация execute(). На выходе они сворачиваются в range/modes
+    по схеме платформы умного дома, иначе устройство отклоняется на discovery.
+    """
+    source = dict(capability.parameters or {})
+    if capability.type == "devices.capabilities.range":
+        range_object = {
+            key: source.pop(key) for key in ("min", "max", "precision") if key in source
+        }
+        parameters: dict[str, Any] = {"instance": capability.instance}
+        if "unit" in source:
+            parameters["unit"] = source.pop("unit")
+        parameters.update(source)
+        parameters["range"] = range_object
+        return parameters
+    if capability.type == "devices.capabilities.mode":
+        modes = source.pop("supported_modes", None) or source.pop("modes", None) or []
+        return {
+            "instance": capability.instance,
+            "modes": [{"value": value} for value in modes],
+            **source,
+        }
+    return {"instance": capability.instance, **source}
+
+
+def _property_parameters(prop: PropertySpec) -> dict[str, Any]:
+    """Параметры свойства: instance обязателен, float требует unit, event — events."""
+    if prop.parameters:
+        return dict(prop.parameters)
+    if prop.type == "devices.properties.float":
+        unit = _FLOAT_UNITS.get(prop.instance)
+        return {"instance": prop.instance, **({"unit": unit} if unit else {})}
+    if prop.type == "devices.properties.event":
+        values = _EVENT_VALUES.get(prop.instance, ())
+        parameters: dict[str, Any] = {"instance": prop.instance}
+        if values:
+            parameters["events"] = [{"value": value} for value in values]
+        return parameters
+    return {"instance": prop.instance}
 
 
 def to_yandex_device(descriptor: DeviceDescriptor, classroom_id: str = "") -> dict[str, Any]:
@@ -25,11 +82,7 @@ def to_yandex_device(descriptor: DeviceDescriptor, classroom_id: str = "") -> di
             {
                 "type": capability.type,
                 "retrievable": capability.retrievable,
-                **(
-                    {"parameters": {"instance": capability.instance, **capability.parameters}}
-                    if capability.parameters
-                    else {"parameters": {"instance": capability.instance}}
-                ),
+                "parameters": _capability_parameters(capability),
             }
             for capability in descriptor.capabilities
         ]
@@ -37,7 +90,7 @@ def to_yandex_device(descriptor: DeviceDescriptor, classroom_id: str = "") -> di
         device["properties"] = [
             {
                 "type": prop.type,
-                **({"parameters": prop.parameters} if prop.parameters else {}),
+                "parameters": _property_parameters(prop),
             }
             for prop in descriptor.properties
         ]

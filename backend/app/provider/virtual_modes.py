@@ -1,0 +1,143 @@
+"""Виртуальные переключатели каталогожных режимов для Алисы.
+
+Платформа Яндекса не знает «сценариев провайдера» — только устройства,
+умения и свойства. Поэтому каждый режим каталога (Часть 3, §11) публикуется
+отдельным устройством devices.types.switch с умением on_off: голосовая
+команда «Алиса, включи режим лекция» приходит в /v1.0/user/devices/action
+как обычный action, а мы запускаем настоящий run через ClassroomEngine —
+с предусловиями, волнами применения и журналом в панели.
+
+Выключение переключателя только гасит индикатор в приложении: режим
+остаётся применённым, пока не запущен другой. Состояние переключателей
+живёт рядом с модулем и не трогает адаптер симулятора (D01–D12).
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from app.deps import engine
+from app.device_adapter.dto import CapabilitySpec, DeviceDescriptor, DeviceState
+from app.mode_engine.catalog import MODES, get_mode
+from app.mode_engine.exceptions import EngineError, ModeNotFoundError
+from app.mode_engine.models import Run
+
+#: зона в плане аудитории — режимам отдаём «Преподавательскую»
+ZONE_ID = "Z1"
+
+_ID_PREFIX = "MODE-"
+
+#: голосовые имена: по ним Алиса матчит команду («включи режим лекция»)
+_VOICE_NAMES = {
+    "arrival": "Режим Приход",
+    "lecture": "Режим Лекция",
+    "hybrid": "Режим Гибрид",
+    "break": "Режим Перерыв",
+    "finish": "Режим Энергосбережение",
+}
+
+_DESCRIPTORS: dict[str, DeviceDescriptor] = {
+    f"{_ID_PREFIX}{mode.id}": DeviceDescriptor(
+        id=f"{_ID_PREFIX}{mode.id}",
+        zone_id=ZONE_ID,
+        name=_VOICE_NAMES.get(mode.id, f"Режим {mode.title}"),
+        ya_type="devices.types.switch",
+        capabilities=[
+            CapabilitySpec(type="devices.capabilities.on_off", instance="on")
+        ],
+    )
+    for mode in MODES
+}
+
+_states: dict[str, DeviceState] = {}
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def reset() -> None:
+    """Вернуть переключатели в исходное состояние (тесты, рестарт процесса)."""
+    _states.clear()
+    for device_id in _DESCRIPTORS:
+        _states[device_id] = DeviceState(
+            device_id=device_id,
+            state={"on": False},
+            updated_at=_now(),
+            source="voice",
+        )
+
+
+reset()
+
+
+def descriptors() -> list[DeviceDescriptor]:
+    """Копии дескрипторов для discovery (их дополняет provider_api)."""
+    return [item.model_copy(deep=True) for item in _DESCRIPTORS.values()]
+
+
+def descriptor(device_id: str) -> DeviceDescriptor | None:
+    item = _DESCRIPTORS.get(device_id)
+    return item.model_copy(deep=True) if item else None
+
+
+def is_virtual(device_id: str) -> bool:
+    return device_id in _DESCRIPTORS
+
+
+def mode_id_of(device_id: str) -> str | None:
+    """MODE-lecture → lecture; для реальных приборов None."""
+    if not is_virtual(device_id):
+        return None
+    return device_id[len(_ID_PREFIX):]
+
+
+def read_state(device_id: str) -> DeviceState:
+    state = _states.get(device_id)
+    if state is None:
+        raise KeyError(device_id)
+    return state.model_copy(deep=True)
+
+
+def set_on(device_id: str, value: bool) -> DeviceState:
+    current = _states.get(device_id)
+    if current is None:
+        raise KeyError(device_id)
+    updated = current.model_copy(deep=True)
+    updated.state = {"on": value}
+    updated.updated_at = _now()
+    _states[device_id] = updated
+    return updated.model_copy(deep=True)
+
+
+async def launch(mode_id: str, classroom_id: str) -> Run:
+    """Запустить режим голосом: свежий preview + авто-подтверждение warning'ов.
+
+    Голосом подтвердить предупреждение нельзя (платформа не передаёт
+    сюда ответ «Да, Алиса»), поэтому подтверждаем их все — как это делает
+    оператор кнопкой в панели. Блокирующие предусловия (read_check)
+    остаются в силе: прибор не отвечает → запуск не начнётся.
+    """
+    if get_mode(mode_id) is None:
+        raise ModeNotFoundError(mode_id)
+
+    last_stale: EngineError | None = None
+    for _ in range(2):  # состояние могло измениться между preview и run
+        preview = await engine.preview(mode_id, classroom_id)
+        ack = sorted({warning.code for warning in preview.warnings})
+        try:
+            run, _ = await engine.run(
+                mode_id,
+                classroom_id,
+                preview_hash=preview.preview_hash,
+                ack_warnings=ack,
+                requested_by={"id": "voice", "display_name": "Алиса", "role": "voice"},
+                background=True,
+            )
+            return run
+        except EngineError as exc:
+            if exc.code != "preview_stale":
+                raise
+            last_stale = exc
+    assert last_stale is not None
+    raise last_stale

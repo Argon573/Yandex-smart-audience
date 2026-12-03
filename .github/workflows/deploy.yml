@@ -20,7 +20,7 @@ jobs:
           key: ${{ secrets.SSH_PRIVATE_KEY }}
           script_stop: true
           script: |
-            cd /home/developer/Yandex-smart-audience
+            cd /home/Yandex-smart-audience
 
             # Подтягиваем свежий код из ветки main
             git fetch --all
