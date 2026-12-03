@@ -22,7 +22,7 @@ from app.provider import virtual_modes
 from app.security.rate_limit import reset_rate_limits
 from app.config import settings
 from app.storage.db import SessionLocal
-from app.storage.models import OAuthGrantORM
+from app.storage.models import OAuthGrantORM, TeacherAccountORM
 
 
 def _clear_run_db() -> None:
@@ -40,10 +40,13 @@ def _clear_run_db() -> None:
             loop.close()
 
 
-def _clear_oauth_db() -> None:
+def _clear_auth_db() -> None:
+    """Очистить токены панели/OAuth и учётные записи между тестами."""
+
     async def clear() -> None:
         async with SessionLocal() as session:
             await session.execute(delete(OAuthGrantORM))
+            await session.execute(delete(TeacherAccountORM))
             await session.commit()
 
     asyncio.run(clear())
@@ -140,9 +143,9 @@ def _reset_simulator_state():
     settings.APP_DEMO_ROLE = "operator"
     settings.ENFORCE_HTTPS = False
     reset_rate_limits()
-    _clear_oauth_db()
+    _clear_auth_db()
     yield
-    _clear_oauth_db()
+    _clear_auth_db()
     (
         settings.YANDEX_CLIENT_ID,
         settings.YANDEX_CLIENT_SECRET,

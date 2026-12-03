@@ -14,11 +14,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.errors import ApiError
 from app.config import settings
 from app.storage.db import get_session
-from app.storage.models import OAuthGrantORM
+from app.storage.models import OAuthGrantORM, TeacherAccountORM
 from app.api.oauth import _as_utc, _hash
 
 INTERNAL_CLIENT_ID = "smart-classroom-internal"
 INTERNAL_SCOPE_PREFIX = "role:"
+PANEL_ROLES = ("teacher", "operator", "admin")
 
 
 @dataclass(frozen=True)
@@ -27,6 +28,7 @@ class InternalUser:
     email: str
     role: str
     family_id: str
+    display_name: str = ""
 
 
 def configured_internal_user(email: str, password: str) -> tuple[str, str] | None:
@@ -39,13 +41,18 @@ def configured_internal_user(email: str, password: str) -> tuple[str, str] | Non
     if not (valid_email and valid_password):
         return None
     role = settings.APP_DEMO_ROLE.strip().lower()
-    if role not in {"teacher", "operator", "admin"}:
+    if role not in PANEL_ROLES:
         return None
     return expected_email, role
 
 
 async def issue_internal_tokens(
-    session: AsyncSession, email: str, role: str, *, family_id: str | None = None
+    session: AsyncSession,
+    email: str,
+    role: str,
+    *,
+    family_id: str | None = None,
+    display_name: str | None = None,
 ) -> dict[str, object]:
     now = datetime.now(timezone.utc)
     family_id = family_id or str(uuid4())
@@ -89,17 +96,33 @@ async def issue_internal_tokens(
         "refresh_token": refresh_token,
         "token_type": "Bearer",
         "expires_in": settings.ACCESS_TTL,
-        "user": {"id": email, "email": email, "display_name": email, "role": role},
+        "user": {
+            "id": email,
+            "email": email,
+            "display_name": display_name or email,
+            "role": role,
+        },
     }
 
 
-def _internal_user(grant: OAuthGrantORM) -> InternalUser:
-    role = grant.scope.removeprefix(INTERNAL_SCOPE_PREFIX)
+def _internal_user(
+    grant: OAuthGrantORM, account: TeacherAccountORM | None = None
+) -> InternalUser:
+    # Роль и имя берутся из БД, если учётная запись есть: смена роли или
+    # отключение действуют сразу, не дожидаясь истечения access-токена.
+    role = (
+        account.panel_role
+        if account is not None
+        else grant.scope.removeprefix(INTERNAL_SCOPE_PREFIX)
+    )
+    if role not in PANEL_ROLES:
+        role = "teacher"
     return InternalUser(
         id=grant.user_id,
         email=grant.user_id,
         role=role,
         family_id=grant.family_id,
+        display_name=(account.display_name if account else "") or grant.user_id,
     )
 
 
@@ -121,7 +144,12 @@ async def get_current_internal_user(
         or _as_utc(grant.expires_at) <= datetime.now(timezone.utc)
     ):
         raise ApiError("unauthorized", "Сессия истекла. Войдите снова.")
-    return _internal_user(grant)
+    account = await session.scalar(
+        select(TeacherAccountORM).where(TeacherAccountORM.email == grant.user_id)
+    )
+    if account is not None and not account.active:
+        raise ApiError("unauthorized", "Учётная запись отключена. Обратитесь к администратору.")
+    return _internal_user(grant, account)
 
 
 async def require_internal_user(
@@ -195,6 +223,20 @@ async def revoke_internal_family(session: AsyncSession, family_id: str) -> None:
     await session.execute(
         update(OAuthGrantORM)
         .where(OAuthGrantORM.family_id == family_id)
+        .values(revoked=True)
+    )
+    await session.commit()
+
+
+async def revoke_panel_sessions(session: AsyncSession, email: str) -> None:
+    """Закрыть все активные сессии панели для учётной записи (удаление/отключение)."""
+    await session.execute(
+        update(OAuthGrantORM)
+        .where(
+            OAuthGrantORM.client_id == INTERNAL_CLIENT_ID,
+            OAuthGrantORM.user_id == email,
+            OAuthGrantORM.kind.in_(("app_access", "app_refresh")),
+        )
         .values(revoked=True)
     )
     await session.commit()

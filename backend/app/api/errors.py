@@ -27,6 +27,7 @@ ERROR_REGISTRY: dict[str, tuple[int, str, bool]] = {
         False,
     ),
     "readonly_device": (409, "Команда датчику: прибор только для чтения.", False),
+    "already_exists": (409, "Учётная запись с таким email уже существует.", False),
     "preview_expired": (410, "Предпросмотр старше 15 минут.", False),
     "warnings_unacked": (422, "Есть предупреждения без подтверждения.", False),
     "precondition_failed": (422, "Предусловие режима не выполнено и не подтверждено.", False),

@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.errors import ApiError
 from app.config import settings
+from app.security.accounts import authenticate_account
 from app.security.internal_auth import (
     InternalUser,
     configured_internal_user,
@@ -38,6 +39,16 @@ async def login(
     body: LoginBody,
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
+    # Сначала — учётные записи из БД (создаются через админку),
+    # затем — bootstrap-аккаунт из настроек окружения.
+    account = await authenticate_account(session, body.email, body.password)
+    if account is not None:
+        return await issue_internal_tokens(
+            session,
+            account.email,
+            account.panel_role,
+            display_name=account.display_name or account.email,
+        )
     if not settings_configured():
         raise ApiError("service_not_ready", "Учётная запись панели не настроена.")
     identity = configured_internal_user(body.email, body.password)
@@ -70,7 +81,7 @@ async def me(
     return {
         "id": user.id,
         "email": user.email,
-        "display_name": user.email,
+        "display_name": user.display_name or user.email,
         "role": user.role,
         "scopes": [f"role:{user.role}"],
     }
