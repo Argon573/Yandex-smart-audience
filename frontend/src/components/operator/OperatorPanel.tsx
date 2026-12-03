@@ -1,9 +1,7 @@
 import { RotateCcw, Trash2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardDescription, CardTitle } from '@/components/ui/card'
 import { Slider } from '@/components/ui/slider'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
@@ -15,13 +13,8 @@ import {
   useSetOccupancy,
 } from '@/hooks/use-operator'
 import { useRoomPlan } from '@/hooks/use-room'
+import { deviceLabel } from '@/lib/device-display'
 import type { FaultKind } from '@/types/api'
-
-const KIND_LABEL: Record<FaultKind, string> = {
-  unavailable: 'offline',
-  latency: 'latency',
-  error: 'error',
-}
 
 export function OperatorPanel() {
   const room = useRoomPlan()
@@ -46,11 +39,9 @@ export function OperatorPanel() {
 
   const setDeviceKind = (deviceId: string, kind: FaultKind | 'online') => {
     if (kind === 'online') {
-      const existing = activeFaults.filter((f) => f.device_id === deviceId)
-      existing.forEach((f) => remove.mutate(f.id))
+      activeFaults.filter((f) => f.device_id === deviceId).forEach((f) => remove.mutate(f.id))
       return
     }
-
     inject.mutate({
       device_id: deviceId,
       kind,
@@ -62,38 +53,28 @@ export function OperatorPanel() {
   }
 
   return (
-    <div className="space-y-5">
-      <Card className="rounded-3xl p-5">
-        <div className="flex flex-wrap items-start justify-between gap-3">
+    <div className="space-y-4">
+      <div className="rounded-3xl bg-white p-4 shadow-sm">
+        <div className="flex items-start justify-between gap-3">
           <div>
-            <p className="text-xs uppercase tracking-[0.18em] text-alice-lilac/80">S7 · Operator</p>
-            <h2 className="mt-1 text-2xl font-semibold">Панель симулятора</h2>
-            <CardDescription className="mt-1">
-              Инъекция отказов, latency и ручная генерация движения D11
-            </CardDescription>
+            <h2 className="text-lg font-bold">Инъекция помех</h2>
+            <p className="text-sm text-app-muted">
+              Без помех устройства включаются и выключаются штатно
+            </p>
           </div>
-          <Button
-            variant="secondary"
-            onClick={() => reset.mutate()}
-            disabled={reset.isPending}
-          >
+          <Button variant="secondary" size="sm" onClick={() => reset.mutate()} disabled={reset.isPending}>
             {reset.isPending ? <Spinner /> : <RotateCcw className="h-4 w-4" />}
-            Reset seed
+            Reset
           </Button>
         </div>
+        <p className="mt-3 text-xs text-app-muted">
+          broken: {faults.data?.broken_devices.length ?? 0} · faults: {activeFaults.length}
+        </p>
+      </div>
 
-        <div className="mt-4 flex flex-wrap gap-2">
-          <Badge tone="info">broken: {faults.data?.broken_devices.length ?? 0}</Badge>
-          <Badge>faults: {activeFaults.length}</Badge>
-        </div>
-      </Card>
-
-      <Card className="rounded-3xl p-5">
-        <CardTitle className="mb-1">Датчик занятости (D11)</CardTitle>
-        <CardDescription className="mb-4">
-          Тумблер ручной генерации движения для предусловий режимов
-        </CardDescription>
-        <div className="flex flex-wrap items-center gap-6">
+      <div className="rounded-3xl bg-white p-4 shadow-sm">
+        <h3 className="font-semibold">Датчик занятости D11</h3>
+        <div className="mt-3 space-y-3">
           <Switch
             id="occupancy-toggle"
             checked={motionDetected}
@@ -103,8 +84,8 @@ export function OperatorPanel() {
               occupancy.mutate({ detected, presence_minutes: presenceMinutes })
             }
           />
-          <div className="min-w-56 flex-1">
-            <div className="mb-1 flex justify-between text-xs text-alice-muted">
+          <div>
+            <div className="mb-1 flex justify-between text-xs text-app-muted">
               <span>presence_minutes</span>
               <span>{presenceMinutes} мин</span>
             </div>
@@ -119,16 +100,12 @@ export function OperatorPanel() {
             />
           </div>
         </div>
-      </Card>
+      </div>
 
-      <Card className="rounded-3xl p-5">
-        <CardTitle className="mb-1">Инъекция сбоев устройств</CardTitle>
-        <CardDescription className="mb-4">
-          online / offline / error + ползунок latency (мс)
-        </CardDescription>
-
-        <div className="space-y-3">
-          {devices.map((device) => {
+      <div className="grid gap-3 md:grid-cols-2">
+        {devices
+          .filter((d) => d.managability === 'controllable')
+          .map((device) => {
             const deviceFaults = activeFaults.filter((f) => f.device_id === device.id)
             const currentKind: FaultKind | 'online' =
               deviceFaults.find((f) => f.kind === 'unavailable')
@@ -138,92 +115,82 @@ export function OperatorPanel() {
                   : deviceFaults.find((f) => f.kind === 'latency')
                     ? 'latency'
                     : 'online'
-            const latency = latencyByDevice[device.id] ?? deviceFaults.find((f) => f.kind === 'latency')?.value_ms ?? 1000
+            const latency =
+              latencyByDevice[device.id] ??
+              deviceFaults.find((f) => f.kind === 'latency')?.value_ms ??
+              1000
 
             return (
-              <div
-                key={device.id}
-                className="rounded-2xl border border-white/10 bg-alice-surface/40 p-4"
-              >
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div key={device.id} className="rounded-3xl bg-white p-4 shadow-sm">
+                <div className="mb-3 flex items-start justify-between gap-2">
                   <div>
-                    <p className="font-medium">
-                      {device.name}{' '}
-                      <span className="text-xs text-alice-muted">{device.id}</span>
+                    <p className="font-semibold">{deviceLabel(device)}</p>
+                    <p className="text-xs text-app-muted">
+                      {device.id} · {device.status}
                     </p>
-                    <p className="text-xs text-alice-muted">status UI: {device.status}</p>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {(['online', 'unavailable', 'error'] as const).map((kind) => (
-                      <Button
-                        key={kind}
-                        size="sm"
-                        variant={currentKind === kind ? 'primary' : 'secondary'}
-                        disabled={inject.isPending || remove.isPending}
-                        onClick={() => setDeviceKind(device.id, kind)}
-                      >
-                        {kind === 'unavailable' ? 'offline' : kind}
-                      </Button>
-                    ))}
                   </div>
                 </div>
-
-                <div className="flex flex-wrap items-end gap-3">
-                  <div className="min-w-56 flex-1">
-                    <div className="mb-1 flex justify-between text-xs text-alice-muted">
-                      <span>latency injection</span>
-                      <span>{latency} мс</span>
-                    </div>
-                    <Slider
-                      value={latency}
-                      min={0}
-                      max={5000}
-                      step={100}
-                      onValueChange={(value) =>
-                        setLatencyByDevice((prev) => ({ ...prev, [device.id]: value }))
-                      }
-                    />
-                  </div>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={inject.isPending}
-                    onClick={() =>
-                      inject.mutate({
-                        device_id: device.id,
-                        kind: 'latency',
-                        value_ms: latency,
-                        comment: 'UI latency slider',
-                        ttl_seconds: 600,
-                      })
-                    }
-                  >
-                    Применить latency
-                  </Button>
+                <div className="mb-3 flex flex-wrap gap-2">
+                  {(['online', 'unavailable', 'error'] as const).map((kind) => (
+                    <Button
+                      key={kind}
+                      size="sm"
+                      variant={currentKind === kind ? 'primary' : 'secondary'}
+                      disabled={inject.isPending || remove.isPending}
+                      onClick={() => setDeviceKind(device.id, kind)}
+                    >
+                      {kind === 'unavailable' ? 'offline' : kind}
+                    </Button>
+                  ))}
                 </div>
-
+                <div className="mb-1 flex justify-between text-xs text-app-muted">
+                  <span>latency</span>
+                  <span>{latency} мс</span>
+                </div>
+                <Slider
+                  value={latency}
+                  min={0}
+                  max={5000}
+                  step={100}
+                  onValueChange={(value) =>
+                    setLatencyByDevice((prev) => ({ ...prev, [device.id]: value }))
+                  }
+                />
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="mt-3"
+                  onClick={() =>
+                    inject.mutate({
+                      device_id: device.id,
+                      kind: 'latency',
+                      value_ms: latency,
+                      comment: 'UI latency',
+                      ttl_seconds: 600,
+                    })
+                  }
+                >
+                  Применить latency
+                </Button>
                 {deviceFaults.length > 0 ? (
                   <div className="mt-3 flex flex-wrap gap-2">
                     {deviceFaults.map((fault) => (
-                      <Badge key={fault.id} tone="warning" className="gap-2">
-                        {KIND_LABEL[fault.kind]}
-                        {fault.value_ms ? ` ${fault.value_ms}ms` : ''}
-                        <button
-                          type="button"
-                          aria-label="Удалить fault"
-                          onClick={() => remove.mutate(fault.id)}
-                        >
-                          <Trash2 className="h-3 w-3" />
-                        </button>
-                      </Badge>
+                      <button
+                        key={fault.id}
+                        type="button"
+                        className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-1 text-xs text-amber-700"
+                        onClick={() => remove.mutate(fault.id)}
+                      >
+                        {fault.kind}
+                        <Trash2 className="h-3 w-3" />
+                      </button>
                     ))}
                   </div>
                 ) : null}
               </div>
             )
           })}
-        </div>
-      </Card>
+      </div>
     </div>
   )
 }

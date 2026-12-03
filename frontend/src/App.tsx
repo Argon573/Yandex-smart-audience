@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
 
-import { AppShell } from '@/components/layout/AppShell'
-import { ControlPlanePage } from '@/pages/ControlPlanePage'
+import { ClassroomPage } from '@/pages/ClassroomPage'
 import { ExecutionPage } from '@/pages/ExecutionPage'
-import { OperatorPage } from '@/pages/OperatorPage'
+import { HomePage } from '@/pages/HomePage'
 import { LoginPage } from '@/pages/LoginPage'
+import { OperatorPage } from '@/pages/OperatorPage'
+import { PreviewPage } from '@/pages/PreviewPage'
 import { hasAuthSession } from '@/lib/api-client'
 
 export default function App() {
@@ -21,12 +22,12 @@ export default function App() {
 
   return (
     <Routes>
-      <Route element={<AppShell />}>
-        <Route index element={<ControlPlanePage />} />
-        <Route path="executions/:runId" element={<ExecutionPage />} />
-        <Route path="operator" element={<OperatorPage />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Route>
+      <Route index element={<HomePage />} />
+      <Route path="classroom/:classroomId" element={<ClassroomPage />} />
+      <Route path="preview/:modeId" element={<PreviewPage />} />
+      <Route path="executions/:runId" element={<ExecutionPage />} />
+      <Route path="operator" element={<OperatorPage />} />
+      <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   )
 }
