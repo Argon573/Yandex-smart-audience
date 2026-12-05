@@ -1,15 +1,12 @@
-import { useEffect, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useState } from 'react'
 
+import { commandsFromStatePatch, sendDeviceCommands } from '@/api/devices'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Spinner } from '@/components/ui/spinner'
-import { RangeScale } from '@/components/classroom/RangeScale'
-import { commandsFromStatePatch, sendDeviceCommands } from '@/api/devices'
 import { deviceLabel } from '@/lib/device-display'
-import type { ScaleKind } from '@/lib/device-scale'
-import type { DevicePayload } from '@/types/api'
-import { ApiError } from '@/types/api'
+import { ApiError, type DevicePayload } from '@/types/api'
 
 interface DeviceEditDialogProps {
   device: DevicePayload | null
@@ -18,46 +15,41 @@ interface DeviceEditDialogProps {
 }
 
 export function DeviceEditDialog({ device, open, onClose }: DeviceEditDialogProps) {
+  if (!device || !open) return null
+  return <DeviceEditForm key={device.id} device={device} onClose={onClose} />
+}
+
+function DeviceEditForm({ device, onClose }: { device: DevicePayload; onClose: () => void }) {
   const queryClient = useQueryClient()
-  const [brightness, setBrightness] = useState(50)
-  const [openPct, setOpenPct] = useState(50)
-  const [volume, setVolume] = useState(40)
-  const [temperature, setTemperature] = useState(22)
-  const [powered, setPowered] = useState(true)
+  const [brightness, setBrightness] = useState(Number(device.state.brightness ?? 50))
+  const [openPct, setOpenPct] = useState(Number(device.state.open ?? 0))
+  const [volume, setVolume] = useState(Number(device.state.volume ?? 40))
+  const [temperature, setTemperature] = useState(Number(device.state.temperature ?? 22))
+  const [powered, setPowered] = useState(device.state.on !== false && device.status !== 'off')
   const [error, setError] = useState('')
 
-  const deviceId = device?.id
-  const deviceState = device?.state
-  const deviceStatus = device?.status
-
-  useEffect(() => {
-    if (!open || !deviceState) return
-    setBrightness(Number(deviceState.brightness ?? 50))
-    setOpenPct(Number(deviceState.open ?? 0))
-    setVolume(Number(deviceState.volume ?? 40))
-    setTemperature(Number(deviceState.temperature ?? 22))
-    setPowered(deviceState.on !== false && deviceStatus !== 'off')
-    setError('')
-    // Сбрасываем черновик только при открытии другого прибора, не на каждом опросе комнаты.
-  }, [open, deviceId])
+  const hasBrightness = 'brightness' in device.state
+  const hasOpen = 'open' in device.state
+  const hasVolume = 'volume' in device.state
+  const hasTemp = 'temperature' in device.state
+  const hasOnlyPower = !hasBrightness && !hasOpen && !hasVolume && !hasTemp
 
   const mutation = useMutation({
     mutationFn: async () => {
-      if (!device) throw new Error('no device')
       const patch: Record<string, unknown> = {}
       if ('on' in device.state || device.ya_type.includes('light') || device.ya_type.includes('media')) {
         patch.on = powered
       }
-      if ('brightness' in device.state) patch.brightness = brightness
-      if ('open' in device.state) {
+      if (hasBrightness) patch.brightness = brightness
+      if (hasOpen) {
         patch.open = openPct
         patch.on = openPct > 0
       }
-      if ('volume' in device.state) {
+      if (hasVolume) {
         patch.volume = volume
         patch.on = powered
       }
-      if ('temperature' in device.state) {
+      if (hasTemp) {
         patch.temperature = temperature
         patch.on = powered
         if (typeof device.state.thermostat_mode === 'string') {
@@ -76,16 +68,9 @@ export function DeviceEditDialog({ device, open, onClose }: DeviceEditDialogProp
     },
   })
 
-  if (!device) return null
-
-  const hasBrightness = 'brightness' in device.state
-  const hasOpen = 'open' in device.state
-  const hasVolume = 'volume' in device.state
-  const hasTemp = 'temperature' in device.state
-
   return (
     <Dialog
-      open={open}
+      open
       onClose={onClose}
       title={deviceLabel(device)}
       description="Изменится только это устройство. Режим занятия не запускается."
@@ -101,56 +86,31 @@ export function DeviceEditDialog({ device, open, onClose }: DeviceEditDialogProp
         </>
       }
     >
-      <div className="space-y-4">
-        {!hasOpen ? (
-          <label className="flex items-center justify-between rounded-2xl bg-app-bg px-3 py-3 text-sm">
+      <div className="space-y-5">
+        {hasOnlyPower || (!hasOpen && (hasBrightness || hasVolume || hasTemp)) ? (
+          <button
+            type="button"
+            onClick={() => setPowered((value) => !value)}
+            className="flex w-full items-center justify-between rounded-2xl bg-app-bg px-4 py-3 text-sm font-medium"
+          >
             <span>Питание</span>
-            <input
-              type="checkbox"
-              className="h-5 w-5 accent-app-blue"
-              checked={powered}
-              onChange={(e) => setPowered(e.target.checked)}
-            />
-          </label>
+            <span className={powered ? 'font-semibold text-app-purple' : 'text-app-muted'}>
+              {powered ? 'Вкл' : 'Выкл'}
+            </span>
+          </button>
         ) : null}
 
         {hasBrightness ? (
-          <AdjustableScale
-            kind="brightness"
-            label="Яркость"
-            value={brightness}
-            unit="%"
-            min={1}
-            max={100}
-            onChange={setBrightness}
-          />
+          <ValueStepper label="Яркость" value={brightness} unit="%" min={1} max={100} step={5} onChange={setBrightness} />
         ) : null}
         {hasOpen ? (
-          <AdjustableScale
-            kind="open"
-            label="Положение"
-            value={openPct}
-            unit="%"
-            min={0}
-            max={100}
-            step={5}
-            onChange={setOpenPct}
-          />
+          <ValueStepper label="Положение" value={openPct} unit="%" min={0} max={100} step={5} onChange={setOpenPct} />
         ) : null}
         {hasVolume ? (
-          <AdjustableScale
-            kind="volume"
-            label="Громкость"
-            value={volume}
-            unit=""
-            min={1}
-            max={100}
-            onChange={setVolume}
-          />
+          <ValueStepper label="Громкость" value={volume} unit="" min={1} max={100} step={5} onChange={setVolume} />
         ) : null}
         {hasTemp ? (
-          <AdjustableScale
-            kind="temperature"
+          <ValueStepper
             label="Температура"
             value={temperature}
             unit="°C"
@@ -167,51 +127,45 @@ export function DeviceEditDialog({ device, open, onClose }: DeviceEditDialogProp
   )
 }
 
-function AdjustableScale({
-  kind,
+/** Как в макете: крупное значение и кнопки − / +, без цветных ползунков. */
+function ValueStepper({
   label,
   value,
   unit,
-  onChange,
   min,
   max,
-  step = 5,
+  step,
+  onChange,
 }: {
-  kind: ScaleKind
   label: string
   value: number
   unit: string
-  onChange: (value: number) => void
   min: number
   max: number
-  step?: number
+  step: number
+  onChange: (value: number) => void
 }) {
   return (
-    <div className="space-y-2">
-      <RangeScale
-        kind={kind}
-        label={label}
-        value={value}
-        unit={unit}
-        min={min}
-        max={max}
-        step={step}
-        onChange={onChange}
-      />
-      <div className="flex justify-end gap-2">
+    <div className="text-center">
+      <p className="text-sm text-app-muted">{label}</p>
+      <div className="mt-3 flex items-center justify-center gap-4">
         <button
           type="button"
-          className="h-9 w-9 rounded-full bg-white text-lg font-bold shadow-sm"
-          onClick={() => onChange(Math.max(min, value - (step ?? 1)))}
+          className="flex h-12 w-12 items-center justify-center rounded-full bg-app-bg text-2xl font-semibold text-app-text"
           aria-label={`Уменьшить: ${label}`}
+          onClick={() => onChange(Math.max(min, value - step))}
         >
           −
         </button>
+        <p className="min-w-24 text-4xl font-bold tracking-tight">
+          {value}
+          {unit ? <span className="text-2xl text-app-muted">{unit}</span> : null}
+        </p>
         <button
           type="button"
-          className="h-9 w-9 rounded-full bg-white text-lg font-bold shadow-sm"
-          onClick={() => onChange(Math.min(max, value + (step ?? 1)))}
+          className="flex h-12 w-12 items-center justify-center rounded-full bg-app-bg text-2xl font-semibold text-app-text"
           aria-label={`Увеличить: ${label}`}
+          onClick={() => onChange(Math.min(max, value + step))}
         >
           +
         </button>

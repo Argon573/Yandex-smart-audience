@@ -27,14 +27,14 @@ export function formatDeviceState(state: Record<string, unknown>, status?: strin
     return state.motion === 'detected' ? 'Движение' : 'Тихо'
   }
   if (typeof state.brightness === 'number') {
-    return state.on === false ? 'Выключен' : `Яркость ${state.brightness}%`
+    return state.on === false ? 'Выкл' : `Вкл · ${state.brightness}%`
   }
   if (typeof state.open === 'number') {
-    if (state.on === false || state.open === 0) return `Поднят · 0%`
+    if (state.on === false || state.open === 0) return 'Поднят · 0%'
     return `Опущен · ${state.open}%`
   }
   if (typeof state.volume === 'number') {
-    return state.on === false ? 'Выключена' : `Громкость ${state.volume}`
+    return state.on === false ? 'Выкл' : `Вкл · громкость ${state.volume}`
   }
   if (typeof state.temperature === 'number') {
     const mode = typeof state.thermostat_mode === 'string' ? ` · ${state.thermostat_mode}` : ''

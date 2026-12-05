@@ -1,6 +1,10 @@
-import { ArrowLeft, UserRound } from 'lucide-react'
+import { ArrowLeft, LogOut, UserRound, Wrench } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
+
+import { useSessionUser } from '@/hooks/use-session'
+import { clearAuthTokens } from '@/lib/api-client'
+import { consolePath } from '@/lib/session'
 
 interface PhoneChromeProps {
   title?: string
@@ -22,6 +26,11 @@ export function PhoneChrome({
   footer,
   wide = true,
 }: PhoneChromeProps) {
+  const session = useSessionUser()
+  const location = useLocation()
+  const home = consolePath(session?.role)
+  const onAdmin = location.pathname === '/admin' || (location.pathname === '/' && session?.role === 'admin')
+
   return (
     <div className="app-shell">
       <div className="app-frame">
@@ -42,8 +51,39 @@ export function PhoneChrome({
               {title}
             </h1>
             {right ?? (
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white text-app-muted shadow-sm md:h-10 md:w-10">
-                <UserRound className="h-4 w-4" />
+              <div className="flex shrink-0 items-center gap-2">
+                {session?.role === 'admin' && !onAdmin ? (
+                  <Link
+                    to="/admin"
+                    className="hidden rounded-full bg-white px-3 py-2 text-xs font-semibold text-app-purple shadow-sm sm:inline"
+                  >
+                    Доступы
+                  </Link>
+                ) : null}
+                {session?.role === 'operator' || session?.role === 'admin' ? (
+                  <Link
+                    to="/operator"
+                    aria-label="Симулятор"
+                    className="flex h-9 w-9 items-center justify-center rounded-full bg-white text-app-muted shadow-sm md:h-10 md:w-10"
+                  >
+                    <Wrench className="h-4 w-4" />
+                  </Link>
+                ) : null}
+                <Link
+                  to={home}
+                  aria-label="Профиль"
+                  className="flex h-9 w-9 items-center justify-center rounded-full bg-white text-app-muted shadow-sm md:h-10 md:w-10"
+                >
+                  <UserRound className="h-4 w-4" />
+                </Link>
+                <button
+                  type="button"
+                  aria-label="Выйти"
+                  onClick={() => clearAuthTokens()}
+                  className="flex h-9 w-9 items-center justify-center rounded-full bg-white text-app-muted shadow-sm md:h-10 md:w-10"
+                >
+                  <LogOut className="h-4 w-4" />
+                </button>
               </div>
             )}
           </header>

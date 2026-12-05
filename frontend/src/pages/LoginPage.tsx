@@ -4,12 +4,12 @@ import { Button } from '@/components/ui/button'
 import { apiRequest, storeAuthTokens, type AuthTokens } from '@/lib/api-client'
 
 type LoginResponse = AuthTokens & {
-  user: { id: string; display_name: string; role: string }
+  user: { id: string; email?: string; display_name: string; role: string }
 }
 
 export function LoginPage() {
-  const [email, setEmail] = useState('operator@stand.local')
-  const [password, setPassword] = useState('operator-demo')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -22,7 +22,12 @@ export function LoginPage() {
         method: 'POST',
         body: { email, password },
       })
-      storeAuthTokens(tokens)
+      storeAuthTokens(tokens, {
+        id: tokens.user.id,
+        email: tokens.user.email ?? email.trim().toLowerCase(),
+        display_name: tokens.user.display_name || email.trim(),
+        role: tokens.user.role,
+      })
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Не удалось выполнить вход.')
     } finally {
@@ -50,7 +55,8 @@ export function LoginPage() {
           <p className="text-sm font-medium text-app-purple">Панель управления</p>
           <h2 className="mt-1 text-2xl font-bold">Умная аудитория</h2>
           <p className="mt-2 text-sm text-app-muted">
-            Войдите, чтобы управлять режимами и устройствами.
+            Войдите, чтобы управлять режимами и устройствами. Роль берётся из учётной записи
+            сервера: преподаватель видит пульт, администратор — выдачу доступа к аудиториям.
           </p>
 
           <form className="mt-6 space-y-4" onSubmit={submit}>
@@ -60,6 +66,7 @@ export function LoginPage() {
                 className="w-full rounded-2xl border border-app-border bg-app-bg px-3.5 py-3 text-app-text outline-none focus:border-app-blue"
                 type="email"
                 autoComplete="username"
+                placeholder="name@university.ru"
                 value={email}
                 onChange={(event) => setEmail(event.target.value)}
                 required

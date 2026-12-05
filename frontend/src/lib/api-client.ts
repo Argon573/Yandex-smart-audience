@@ -1,4 +1,5 @@
 import { API_BASE_URL } from '@/lib/constants'
+import { clearSessionUser, storeSessionUser, type SessionUser } from '@/lib/session'
 import { ApiError, type ApiErrorBody } from '@/types/api'
 
 type RequestOptions = Omit<RequestInit, 'body'> & {
@@ -17,10 +18,11 @@ const REFRESH_KEY = 'smart-classroom-refresh'
 const EXPIRES_KEY = 'smart-classroom-expires-at'
 let refreshInFlight: Promise<string | null> | null = null
 
-export function storeAuthTokens(tokens: AuthTokens): void {
+export function storeAuthTokens(tokens: AuthTokens, user?: SessionUser): void {
   sessionStorage.setItem(ACCESS_KEY, tokens.access_token)
   sessionStorage.setItem(REFRESH_KEY, tokens.refresh_token)
   sessionStorage.setItem(EXPIRES_KEY, String(Date.now() + tokens.expires_in * 1000))
+  if (user) storeSessionUser(user, false)
   window.dispatchEvent(new Event('smart-classroom-auth-changed'))
 }
 
@@ -28,6 +30,7 @@ export function clearAuthTokens(): void {
   sessionStorage.removeItem(ACCESS_KEY)
   sessionStorage.removeItem(REFRESH_KEY)
   sessionStorage.removeItem(EXPIRES_KEY)
+  clearSessionUser()
   window.dispatchEvent(new Event('smart-classroom-auth-changed'))
 }
 

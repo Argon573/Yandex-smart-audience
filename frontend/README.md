@@ -13,8 +13,8 @@ React 18+/19 + Vite + TypeScript. Пульт Control Plane (S1/S3/S4/S5) и па
 ## Запуск
 
 ```bash
-# из корня монорепо — бэкенд на :8000
-cd backend && uvicorn app.main:app --reload
+# из корня монорепо — бэкенд на :8001
+cd backend && uvicorn app.main:app --reload --port 8001
 
 # фронт
 cd frontend
@@ -22,12 +22,16 @@ npm install
 npm run dev   # http://localhost:5173
 ```
 
-Dev-прокси Vite пробрасывает `/api` → `http://localhost:8000`. CORS бэкенда также разрешает origin `5173`.
+Dev-прокси Vite пробрасывает `/api` → `http://localhost:8001`. CORS бэкенда также разрешает origin `5173`.
 
 ## Экраны
 
 | Маршрут | Экран |
 |---------|--------|
-| `/` | S1 Control Plane + S3 режимы + S4 Preview modal |
-| `/executions/:runId` | S5 Execution Timeline (+ SSE) |
-| `/operator` | S7 Fault injection / occupancy / reset |
+| `/` | Преподаватель: «Мои места». Администратор: выдача доступа |
+| `/places` | Список аудиторий преподавателя |
+| `/admin` | Админ-панель: люди, роли, аудитории |
+| `/classroom/:id` | Режимы, устройства, план |
+| `/preview/:modeId` | Предпросмотр изменений |
+| `/executions/:runId` | Применение режима, ошибки, повтор шага |
+| `/operator` | Симулятор помех |

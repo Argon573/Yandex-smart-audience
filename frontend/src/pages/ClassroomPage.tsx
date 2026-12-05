@@ -1,5 +1,8 @@
 import { useNavigate } from 'react-router-dom'
 
+import { useSessionUser } from '@/hooks/use-session'
+import { consolePath } from '@/lib/session'
+
 import { DeviceEditDialog } from '@/components/classroom/DeviceEditDialog'
 import { DevicesTab } from '@/components/classroom/DevicesTab'
 import { ModesTab } from '@/components/classroom/ModesTab'
@@ -14,6 +17,7 @@ import { useUiStore } from '@/stores/ui-store'
 
 export function ClassroomPage() {
   const navigate = useNavigate()
+  const session = useSessionUser()
   const room = useRoomPlan()
   const modes = useModes()
 
@@ -52,7 +56,7 @@ export function ClassroomPage() {
     <PhoneChrome
       title={room.data?.name ?? 'Аудитория I 206'}
       showBack
-      backTo="/"
+      backTo={consolePath(session?.role)}
       footer={footer}
     >
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
