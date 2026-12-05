@@ -20,7 +20,7 @@ def test_inject_and_list_faults(client: TestClient) -> None:
     assert body["device_id"] == "D02"
     assert body["kind"] == "unavailable"
     assert body["active"] is True
-    assert body["created_by"] == "operator@stand"
+    assert body["created_by"] == client.get("/api/v1/auth/me").json()["id"]
     assert body["expires_at"] is not None
 
     listed = client.get("/api/v1/operator/classrooms/9f1b/simulator/faults").json()

@@ -7,13 +7,14 @@
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.errors import ApiError
 from app.config import settings
+from app.observability.audit import audit_request, commit_with_audit
 from app.security.accounts import (
     build_account,
     find_account,
@@ -29,7 +30,7 @@ from app.security.internal_auth import (
 )
 from app.security.passwords import hash_password
 from app.storage.db import get_session
-from app.storage.models import TeacherAccountORM
+from app.storage.models import AuditEventORM, TeacherAccountORM
 
 require_admin = require_roles("admin")
 
@@ -107,9 +108,12 @@ async def list_users(
 @router.post("/users", status_code=201)
 async def create_user(
     body: CreateUserBody,
+    request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
     email = normalize_email(body.email)
+    audit_request(request, target_type="user", target_id=email, email=email,
+                  panel_role=body.panel_role, yandex_enabled=body.yandex_enabled)
     if not is_valid_email(email):
         raise ApiError("invalid_value", "Некорректный email учётной записи.")
     if email == normalize_email(settings.APP_DEMO_EMAIL):
@@ -130,7 +134,8 @@ async def create_user(
         created_at=datetime.now(timezone.utc),
     )
     session.add(account)
-    await session.commit()
+    audit_request(request, target_id=account.id, after=_serialize(account))
+    await commit_with_audit(session, request, status_code=201)
     await session.refresh(account)
     return {**_serialize(account), "temporary_password": temporary_password}
 
@@ -139,10 +144,13 @@ async def create_user(
 async def update_user(
     userId: str,
     body: UpdateUserBody,
+    request: Request,
     user: InternalUser = Depends(get_current_internal_user),
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
     account = await _get_account(session, userId)
+    before = _serialize(account)
+    audit_request(request, before=before)
     if body.display_name is not None:
         account.display_name = body.display_name.strip()
     if body.panel_role is not None:
@@ -155,39 +163,94 @@ async def update_user(
             raise ApiError("invalid_value", "Нельзя отключить собственную учётную запись.")
         account.active = body.active
         deactivated = not body.active
-    await session.commit()
     if deactivated:
-        await revoke_panel_sessions(session, account.email)
+        await revoke_panel_sessions(session, account.email, commit=False)
+    after = _serialize(account)
+    audit_request(request, after=after,
+                  changed_fields=[key for key in before if before[key] != after[key]],
+                  sessions_revoked=deactivated)
+    await commit_with_audit(session, request)
     return _serialize(account)
 
 
 @router.post("/users/{userId}/password")
 async def reset_password(
     userId: str,
+    request: Request,
     user: InternalUser = Depends(get_current_internal_user),
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
     account = await _get_account(session, userId)
+    audit_request(request, email=account.email, sessions_revoked=account.email != user.email)
     temporary_password = generate_temporary_password()
     account.password_hash = hash_password(temporary_password)
-    await session.commit()
     # Сброс пароля — обычно реакция на утерю/компрометацию: закрываем сессии,
     # кроме собственной учётной записи администратора.
     if account.email != user.email:
-        await revoke_panel_sessions(session, account.email)
+        await revoke_panel_sessions(session, account.email, commit=False)
+    await commit_with_audit(session, request)
     return {"id": account.id, "temporary_password": temporary_password}
 
 
 @router.delete("/users/{userId}", status_code=204)
 async def delete_user(
     userId: str,
+    request: Request,
     user: InternalUser = Depends(get_current_internal_user),
     session: AsyncSession = Depends(get_session),
 ) -> None:
     account = await _get_account(session, userId)
+    audit_request(request, before=_serialize(account))
     if account.email == user.email:
         raise ApiError("invalid_value", "Нельзя удалить собственную учётную запись.")
     email = account.email
     await session.delete(account)
-    await session.commit()
-    await revoke_panel_sessions(session, email)
+    await revoke_panel_sessions(session, email, commit=False)
+    audit_request(request, sessions_revoked=True)
+    await commit_with_audit(session, request, status_code=204)
+
+
+@router.get("/audit")
+async def list_audit(
+    actor: str | None = Query(default=None, max_length=254),
+    action: str | None = Query(default=None, max_length=96),
+    target: str | None = Query(default=None, max_length=254),
+    outcome: Literal["success", "failure"] | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    """Read-only audit, newest first. Datetimes without an offset mean UTC."""
+    since = since.replace(tzinfo=since.tzinfo or timezone.utc).astimezone(timezone.utc) if since else None
+    until = until.replace(tzinfo=until.tzinfo or timezone.utc).astimezone(timezone.utc) if until else None
+    if since and until and since > until:
+        raise ApiError("invalid_value", "Начало периода должно быть не позже конца.")
+    filters = []
+    for column, value in ((AuditEventORM.actor_id, actor), (AuditEventORM.action, action),
+                          (AuditEventORM.target_id, target), (AuditEventORM.outcome, outcome)):
+        if value is not None:
+            filters.append(column == value)
+    if since:
+        filters.append(AuditEventORM.occurred_at >= since)
+    if until:
+        filters.append(AuditEventORM.occurred_at <= until)
+    total = await session.scalar(select(func.count()).select_from(AuditEventORM).where(*filters)) or 0
+    rows = (await session.scalars(
+        select(AuditEventORM).where(*filters)
+        .order_by(AuditEventORM.occurred_at.desc(), AuditEventORM.id.desc())
+        .limit(limit).offset(offset)
+    )).all()
+    return {
+        "items": [{
+            "id": row.id,
+            "occurred_at": row.occurred_at.replace(tzinfo=row.occurred_at.tzinfo or timezone.utc).isoformat(),
+            **{name: getattr(row, name) for name in (
+                "actor_type", "actor_id", "actor_name", "actor_role", "action", "target_type",
+                "target_id", "outcome", "http_method", "path", "status_code", "request_id",
+                "client_ip", "duration_ms", "details",
+            )},
+        } for row in rows],
+        "total": total, "limit": limit, "offset": offset,
+    }

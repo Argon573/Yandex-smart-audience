@@ -5,7 +5,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Header, Response
+from fastapi import APIRouter, Depends, Header, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -17,6 +17,7 @@ from app.mode_engine.catalog import get_mode
 from app.mode_engine.engine import compute_preview_hash
 from app.mode_engine.exceptions import EngineError, ModeNotFoundError
 from app.mode_engine.models import Counters, Run, RunStep
+from app.observability.audit import audit_request, request_actor
 from app.provider import virtual_modes
 from app.security.internal_auth import require_internal_user
 
@@ -57,6 +58,14 @@ class RunCreate(BaseModel):
     ack_warnings: list[str] = Field(
         default_factory=list,
         description="Коды предупреждений, подтверждённые оператором (например presence_absent).",
+    )
+
+
+async def _audit_run_request(request: Request, classroomId: str, body: RunCreate) -> None:
+    audit_request(
+        request, action="run.requested", target_type="mode", target_id=body.mode_id,
+        classroom_id=classroomId, mode_id=body.mode_id,
+        acknowledged_warning_count=len(body.ack_warnings),
     )
 
 
@@ -278,6 +287,7 @@ async def create_run(
     classroomId: str,
     body: RunCreate,
     response: Response,
+    request: Request,
     idempotency_key: str | None = Header(
         default=None,
         alias="Idempotency-Key",
@@ -286,6 +296,7 @@ async def create_run(
             "с другим телом → 409 idempotency_mismatch."
         ),
     ),
+    _audit: None = Depends(_audit_run_request),
     _simulate: None = Depends(simulate_error),
 ) -> dict[str, Any]:
     """Подтверждение запуска (S4→S5).
@@ -298,7 +309,7 @@ async def create_run(
     Повтор того же Idempotency-Key → 200 + существующий run.
     Или принудительно: X-Simulate-Error: <code>.
     """
-    requested_by = {"id": "u1", "display_name": "Иванова М.С.", "role": "teacher"}
+    requested_by = request_actor(request)
     try:
         run, created = await engine.run(
             body.mode_id,
@@ -310,8 +321,10 @@ async def create_run(
             background=True,
         )
     except ModeNotFoundError:
+        audit_request(request, outcome="failure", error_code="not_found")
         raise ApiError("not_found", details={"mode_id": body.mode_id}) from None
     except EngineError as exc:
+        audit_request(request, outcome="failure", error_code=exc.code)
         raise ApiError(exc.code, message=exc.message, details=exc.details) from exc
 
     if not created:
@@ -319,6 +332,10 @@ async def create_run(
     else:
         # Синхронизируем виртуальные переключатели Алисы с любым запуском из панели.
         virtual_modes.set_active(body.mode_id)
+    audit_request(
+        request, target_type="run", target_id=run.id, outcome="success",
+        run_id=run.id, replayed=not created,
+    )
     return _run_payload(run)
 
 
