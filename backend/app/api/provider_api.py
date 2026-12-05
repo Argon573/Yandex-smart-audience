@@ -323,7 +323,7 @@ async def _apply_mode_action(request: Request, requested: ActionDevice) -> dict[
 
     desired = all(capability.state.value for capability in requested.capabilities)
     if not desired:
-        state = virtual_modes.set_on(requested.id, False)
+        state = virtual_modes.deactivate(requested.id)
         _record_voice_action(request, requested.id, {"on": False}, state)
         return _mode_result(requested, state)
 
@@ -340,7 +340,7 @@ async def _apply_mode_action(request: Request, requested: ActionDevice) -> dict[
         logger.exception("voice mode launch failed: mode=%s", mode_id)
         return _failed_capabilities(requested, "INTERNAL_ERROR")
 
-    state = virtual_modes.set_on(requested.id, True)
+    state = virtual_modes.read_state(requested.id)
     _record_voice_action(request, requested.id, {"on": True}, state)
     return _mode_result(requested, state)
 
