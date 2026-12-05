@@ -3,11 +3,12 @@
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
 
 from app.api.errors import ApiError, api_error_from_adapter, error_responses, simulate_error
 from app.observability.metrics import provider_action_success_rate, provider_actions_total
+from app.observability.audit import audit_request, request_actor
 from app.api.mutation_guard import mutation_guard
 from app.config import settings
 from app.deps import engine, in_memory_adapter
@@ -124,6 +125,61 @@ class OperatorSummary(BaseModel):
     generated_at: str
 
 
+def _audit_fault_code(code: str | None) -> str | None:
+    if code is None or code in {
+        "device_unavailable", "device_timeout", "device_error", "device_busy",
+        "invalid_value", "adapter_unreachable", "unsupported_capability",
+        "readonly_device", "internal_error",
+    }:
+        return code
+    return "custom"
+
+
+def _fault_details(fault: Fault) -> dict[str, Any]:
+    return {
+        "id": fault.id, "device_id": fault.device_id, "kind": fault.kind,
+        "value_ms": fault.value_ms, "error_code": _audit_fault_code(fault.error_code),
+        "active": fault.active,
+        "expires_at": fault.expires_at.isoformat() if fault.expires_at else None,
+        "created_by": fault.created_by,
+    }
+
+
+async def _audit_fault_injection(request: Request, classroomId: str, body: FaultCreate) -> None:
+    audit_request(
+        request, action="operator.fault_created", target_type="device", target_id=body.device_id,
+        classroom_id=classroomId,
+        target={
+            "device_id": body.device_id, "kind": body.kind, "value_ms": body.value_ms,
+            "error_code": _audit_fault_code(body.error_code), "ttl_seconds": body.ttl_seconds,
+        },
+    )
+
+
+async def _audit_fault_deletion(request: Request, faultId: str) -> None:
+    audit_request(
+        request, action="operator.fault_removed", target_type="fault", target_id=faultId,
+        target={"active": False},
+    )
+
+
+async def _audit_occupancy(request: Request, classroomId: str, body: OccupancyBody) -> None:
+    audit_request(
+        request, action="operator.occupancy_changed", target_type="device", target_id="D11",
+        classroom_id=classroomId,
+        target={
+            "state": {"motion": "detected" if body.detected else "not_detected"},
+            "presence_minutes": body.presence_minutes,
+        },
+    )
+
+
+async def _audit_reset(request: Request, classroomId: str) -> None:
+    audit_request(
+        request, action="operator.simulator_reset", target_type="classroom", target_id=classroomId,
+    )
+
+
 @router.post(
     "/classrooms/{classroomId}/simulator/faults",
     status_code=201,
@@ -154,10 +210,17 @@ class OperatorSummary(BaseModel):
 async def inject_fault(
     classroomId: str,
     body: FaultCreate,
+    request: Request,
+    _audit: None = Depends(_audit_fault_injection),
     _simulate: None = Depends(simulate_error),
     _guard: None = Depends(mutation_guard),
 ) -> dict[str, Any]:
     """Создать активный fault (kind: unavailable | latency | error)."""
+    before = [
+        _fault_details(fault) for fault in in_memory_adapter.list_faults()
+        if fault.device_id == body.device_id
+    ]
+    audit_request(request, before=before)
     try:
         fault = in_memory_adapter.inject_fault(
             body.device_id,
@@ -166,10 +229,16 @@ async def inject_fault(
             error_code=body.error_code,
             ttl_seconds=body.ttl_seconds,
             comment=body.comment,
-            created_by="operator@stand",
+            created_by=request_actor(request)["id"],
         )
     except AdapterError as exc:
+        audit_request(request, outcome="failure", error_code=exc.code, after=before)
         raise api_error_from_adapter(exc) from exc
+    audit_request(
+        request, target_type="fault", target_id=fault.id, outcome="success",
+        fault_id=fault.id, device_id=fault.device_id,
+        after=[*before, _fault_details(fault)],
+    )
     return fault.model_dump(mode="json")
 
 
@@ -192,9 +261,21 @@ async def list_faults(classroomId: str) -> dict[str, Any]:
     "/simulator/faults/{faultId}",
     responses={200: {"model": FaultDeleted, "description": "Снятие fault, идемпотентно."}},
 )
-async def delete_fault(faultId: str, _guard: None = Depends(mutation_guard)) -> dict[str, Any]:
+async def delete_fault(
+    faultId: str,
+    request: Request,
+    _audit: None = Depends(_audit_fault_deletion),
+    _guard: None = Depends(mutation_guard),
+) -> dict[str, Any]:
     """Снять fault. Идемпотентно: неактивный/неизвестный → active=false."""
-    in_memory_adapter.remove_fault(faultId)
+    fault = next((fault for fault in in_memory_adapter.list_faults() if fault.id == faultId), None)
+    audit_request(request, before=_fault_details(fault) if fault else {"active": False})
+    changed = in_memory_adapter.remove_fault(faultId)
+    audit_request(
+        request, outcome="success", changed=changed,
+        device_id=fault.device_id if fault else None,
+        after=_fault_details(fault) if fault else {"active": False},
+    )
     return {"id": faultId, "active": False}
 
 
@@ -221,16 +302,33 @@ async def delete_fault(faultId: str, _guard: None = Depends(mutation_guard)) -> 
 async def set_occupancy(
     classroomId: str,
     body: OccupancyBody,
+    request: Request,
+    _audit: None = Depends(_audit_occupancy),
     _simulate: None = Depends(simulate_error),
     _guard: None = Depends(mutation_guard),
 ) -> dict[str, Any]:
     """Установить motion D11 и presence_minutes (предусловия режимов)."""
+    states = await in_memory_adapter.read(["D11"])
+    before = {
+        "state": dict(states["D11"].state) if "D11" in states else None,
+        "presence_minutes": in_memory_adapter.presence_minutes,
+    }
+    audit_request(request, before=before)
     motion = "detected" if body.detected else "not_detected"
     in_memory_adapter.presence_minutes = body.presence_minutes
     try:
         state = await in_memory_adapter.set_state("D11", {"motion": motion})
     except AdapterError as exc:
+        audit_request(
+            request, outcome="failure", error_code=exc.code,
+            after={"state": before["state"], "presence_minutes": in_memory_adapter.presence_minutes},
+        )
         raise api_error_from_adapter(exc) from exc
+    audit_request(
+        request, outcome="success",
+        after={"state": dict(state.state), "presence_minutes": in_memory_adapter.presence_minutes},
+        state_version=state.state_version,
+    )
     return {
         "device_id": "D11",
         "state": dict(state.state),
@@ -245,13 +343,33 @@ async def set_occupancy(
     responses={200: {"model": ResetResult, "description": "Seed + очистка faults и runs."}},
 )
 async def reset_simulator(
-    classroomId: str, _guard: None = Depends(mutation_guard),
+    classroomId: str,
+    request: Request,
+    _audit: None = Depends(_audit_reset),
+    _guard: None = Depends(mutation_guard),
 ) -> dict[str, Any]:
     """Сброс seed + faults + журнал запусков (AC-02 «чистый старт»)."""
+    before_states = await in_memory_adapter.read()
+    _, run_count = engine.list_runs(limit=1)
+    audit_request(
+        request,
+        before={
+            "device_count": len(before_states), "fault_count": len(in_memory_adapter.list_faults()),
+            "run_count": run_count, "presence_minutes": in_memory_adapter.presence_minutes,
+        },
+    )
     faults_cleared = in_memory_adapter.clear_faults()
+    audit_request(request, faults_cleared=faults_cleared)
     restored_devices = len(await in_memory_adapter.reset())
+    audit_request(request, restored_devices=restored_devices)
     runs_cleared = await engine.aclear_runs()
     states = await in_memory_adapter.read()
+    audit_request(
+        request, outcome="success", faults_cleared=faults_cleared,
+        restored_devices=restored_devices, runs_cleared=runs_cleared,
+        after={"device_count": len(states), "fault_count": 0, "run_count": 0, "presence_minutes": 0},
+        state_version=sum(state.state_version for state in states.values()),
+    )
     return {
         "restored": True,
         "state_version": sum(s.state_version for s in states.values()),

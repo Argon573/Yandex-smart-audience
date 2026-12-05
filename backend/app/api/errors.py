@@ -163,6 +163,9 @@ def _envelope(
 
 
 async def api_error_handler(request: Request, exc: ApiError) -> JSONResponse:
+    from app.observability.audit import audit_request
+
+    audit_request(request, outcome="failure", error_code=exc.code)
     _, default_message, _ = ERROR_REGISTRY[exc.code]
     return JSONResponse(
         status_code=exc.status_code,
@@ -179,6 +182,9 @@ async def validation_error_handler(
     errors = exc.errors()
     first = errors[0] if errors else {}
     path = ".".join(str(part) for part in first.get("loc", []) if part != "body")
+    from app.observability.audit import audit_request
+
+    audit_request(request, outcome="failure", error_code="validation_error", error_path=path)
     # Пишем путь в лог: платформа Яндекса отбрасывает тело ответа,
     # и без этой строки причину 400 приходилось искать вслепую.
     logger.warning(
@@ -204,11 +210,15 @@ async def validation_error_handler(
 async def http_exception_handler(
     request: Request, exc: StarletteHTTPException
 ) -> JSONResponse:
+    from app.observability.audit import audit_request
+
+    audit_request(request, outcome="failure", error_code=_STATUS_TO_CODE.get(exc.status_code, "internal_error"))
     # OAuth endpoints use the standard protocol error shape, not the Control
     # Plane's error envelope. Keep protocol error codes machine-readable.
     if request.url.path.startswith("/oauth/") and isinstance(exc.detail, dict):
         oauth_error = exc.detail.get("error")
         if isinstance(oauth_error, str):
+            audit_request(request, error_code=oauth_error)
             return JSONResponse(
                 status_code=exc.status_code,
                 content={"error": oauth_error},

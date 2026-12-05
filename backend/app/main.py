@@ -19,6 +19,7 @@ from app.api.errors import (
 from app.config import settings
 from app.deps import engine
 from app.observability.middleware import RequestIdMiddleware
+from app.observability.audit import AuditMiddleware
 from app.observability.routes import router as observability_router
 from app.security.transport import TransportSecurityMiddleware
 
@@ -76,7 +77,7 @@ OPENAPI_TAGS = [
     {"name": "auth", "description": "C-07: login/refresh/logout/me (панель + учётки из БД)."},
     {
         "name": "admin",
-        "description": "Управление учётными записями преподавателей (только роль admin).",
+        "description": "Управление учётными записями и просмотр аудита (только роль admin).",
     },
     {"name": "assistant", "description": "Связка с Алисой: link, устройства, голосовые команды."},
     {
@@ -138,6 +139,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(AuditMiddleware)
 
 app.include_router(observability_router)
 app.include_router(control_plane.router, responses=BASE_ERROR_RESPONSES)

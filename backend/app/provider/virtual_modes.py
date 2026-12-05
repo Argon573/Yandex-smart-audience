@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import Any
 
 from app.deps import engine
 from app.device_adapter.dto import CapabilitySpec, DeviceDescriptor, DeviceState
@@ -120,7 +121,9 @@ def deactivate(device_id: str) -> DeviceState:
     return read_state(device_id)
 
 
-async def launch(mode_id: str, classroom_id: str) -> Run:
+async def launch(
+    mode_id: str, classroom_id: str, requested_by: dict[str, Any] | None = None,
+) -> Run:
     """Запустить режим голосом: свежий preview + авто-подтверждение warning'ов.
 
     Голосом подтвердить предупреждение нельзя (платформа не передаёт
@@ -141,7 +144,10 @@ async def launch(mode_id: str, classroom_id: str) -> Run:
                 classroom_id,
                 preview_hash=preview.preview_hash,
                 ack_warnings=ack,
-                requested_by={"id": "voice", "display_name": "Алиса", "role": "voice"},
+                requested_by=(
+                    requested_by if requested_by is not None
+                    else {"id": "voice", "display_name": "Алиса", "role": "voice"}
+                ),
                 background=True,
             )
             set_active(mode_id)

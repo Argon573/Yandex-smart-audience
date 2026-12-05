@@ -1,4 +1,4 @@
-"""SQLAlchemy ORM-модели журнала запусков (таблицы runs, run_steps)."""
+"""SQLAlchemy models: runs, accounts, OAuth grants and persistent audit."""
 
 from datetime import datetime
 from typing import Any
@@ -106,3 +106,27 @@ class TeacherAccountORM(Base):
     yandex_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class AuditEventORM(Base):
+    """Append-only application audit; independent of account/run deletion."""
+
+    __tablename__ = "audit_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    actor_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    actor_id: Mapped[str] = mapped_column(String(254), nullable=False, default="", index=True)
+    actor_name: Mapped[str] = mapped_column(String(254), nullable=False, default="")
+    actor_role: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    action: Mapped[str] = mapped_column(String(96), nullable=False, index=True)
+    target_type: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    target_id: Mapped[str] = mapped_column(String(254), nullable=False, default="", index=True)
+    outcome: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    http_method: Mapped[str] = mapped_column(String(8), nullable=False, default="")
+    path: Mapped[str] = mapped_column(String(256), nullable=False, default="")
+    status_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    request_id: Mapped[str] = mapped_column(String(128), nullable=False, default="", index=True)
+    client_ip: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    details: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
