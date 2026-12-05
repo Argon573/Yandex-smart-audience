@@ -8,7 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.api import admin, assistant, auth, control_plane, oauth, operator, provider_api, runs
+from app.api import admin, admin_page, assistant, auth, control_plane, oauth, operator, provider_api, runs
 from app.api.errors import (
     ApiError,
     api_error_handler,
@@ -73,8 +73,11 @@ OPENAPI_TAGS = [
             "health адаптера и сводка (S7–S9)."
         ),
     },
-    {"name": "auth", "description": "C-07: login/refresh/logout/me (заглушки для MVP)."},
-    {"name": "admin", "description": "Управление пользователями (заглушки)."},
+    {"name": "auth", "description": "C-07: login/refresh/logout/me (панель + учётки из БД)."},
+    {
+        "name": "admin",
+        "description": "Управление учётными записями преподавателей (только роль admin).",
+    },
     {"name": "assistant", "description": "Связка с Алисой: link, устройства, голосовые команды."},
     {
         "name": "oauth",
@@ -143,5 +146,6 @@ app.include_router(auth.router, responses=BASE_ERROR_RESPONSES)
 app.include_router(operator.router, responses=BASE_ERROR_RESPONSES)
 app.include_router(assistant.router, responses=BASE_ERROR_RESPONSES)
 app.include_router(admin.router, responses=BASE_ERROR_RESPONSES)
+app.include_router(admin_page.router)
 app.include_router(oauth.router, responses=BASE_ERROR_RESPONSES)
 app.include_router(provider_api.router, responses=BASE_ERROR_RESPONSES)

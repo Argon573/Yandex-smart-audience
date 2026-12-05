@@ -15,6 +15,8 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.security.accounts import find_account
+from app.security.passwords import verify_password
 from app.storage.db import SessionLocal, get_session
 from app.storage.models import OAuthGrantORM
 from app.security.rate_limit import (
@@ -227,12 +229,27 @@ async def authorize_submit(
             status_code=302,
         )
 
-    credentials_valid = bool(
-        settings.YANDEX_DEMO_EMAIL
-        and settings.YANDEX_DEMO_PASSWORD
-        and hmac.compare_digest(email.strip().casefold(), settings.YANDEX_DEMO_EMAIL.strip().casefold())
-        and hmac.compare_digest(password, settings.YANDEX_DEMO_PASSWORD)
-    )
+    # Учётная запись из БД (создана через админку): привязка разрешена,
+    # только если включён доступ к Алисе. Если записи нет — fallback на
+    # общую пару из настроек окружения (bootstrap/демо-режим).
+    account = await find_account(session, email)
+    if account is not None:
+        credentials_valid = bool(
+            account.active
+            and account.yandex_enabled
+            and verify_password(password, account.password_hash)
+        )
+        linked_user_id = account.email
+    else:
+        credentials_valid = bool(
+            settings.YANDEX_DEMO_EMAIL
+            and settings.YANDEX_DEMO_PASSWORD
+            and hmac.compare_digest(
+                email.strip().casefold(), settings.YANDEX_DEMO_EMAIL.strip().casefold()
+            )
+            and hmac.compare_digest(password, settings.YANDEX_DEMO_PASSWORD)
+        )
+        linked_user_id = email.strip().casefold()
     if not credentials_valid or consent.lower() not in {"true", "on", "1"}:
         await session.commit()
         return RedirectResponse(
@@ -248,7 +265,7 @@ async def authorize_submit(
             kind="code",
             family_id=str(uuid4()),
             client_id=client_id,
-            user_id=email.strip().casefold(),
+            user_id=linked_user_id,
             redirect_uri=redirect_uri,
             state=state,
             scope=scope,
