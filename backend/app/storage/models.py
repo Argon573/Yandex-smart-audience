@@ -91,3 +91,18 @@ class OAuthGrantORM(Base):
     revoked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     consumed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class TeacherAccountORM(Base):
+    """Teacher/operator accounts managed by the bootstrap administrator."""
+
+    __tablename__ = "teacher_accounts"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    email: Mapped[str] = mapped_column(String(254), unique=True, nullable=False, index=True)
+    display_name: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    password_hash: Mapped[str] = mapped_column(String(256), nullable=False)
+    panel_role: Mapped[str] = mapped_column(String(16), nullable=False, default="teacher")
+    yandex_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
