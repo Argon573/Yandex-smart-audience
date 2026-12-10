@@ -1,13 +1,15 @@
 """RunRepository: сохранение/чтение журнала запусков в SQLite (Часть 2, C-02)."""
 
+from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.mode_engine.models import Counters, Run, RunStep, RunWarning
+from app.observability.audit import safe_details
 from app.storage.db import SessionLocal, init_db
-from app.storage.models import RunORM, RunStepORM
+from app.storage.models import AuditEventORM, RunORM, RunStepORM
 
 
 class RunRepository:
@@ -31,25 +33,87 @@ class RunRepository:
     async def save_run(self, run: Run) -> None:
         """Вставить run и все его шаги (идемпотентно по id: replace)."""
         async with self._session_factory() as session:
+            previous_status = await session.scalar(select(RunORM.status).where(RunORM.id == run.id))
             await session.execute(delete(RunORM).where(RunORM.id == run.id))
             await session.execute(delete(RunStepORM).where(RunStepORM.run_id == run.id))
             session.add(self._to_orm(run))
+            if previous_status is None:
+                self._audit_changes(session, run)
             await session.commit()
 
-    async def update_run(self, run: Run) -> None:
+    async def update_run(self, run: Run, *, system_reason: str | None = None) -> None:
         """Обновить статус, counters, итог и шаги существующего run."""
         async with self._session_factory() as session:
             existing = await session.get(RunORM, run.id)
             if existing is None:
                 session.add(self._to_orm(run))
+                self._audit_changes(session, run, system_reason=system_reason)
                 await session.commit()
                 return
 
+            self._audit_changes(
+                session, run, previous_status=existing.status,
+                previous_steps={step.sequence: step.status for step in existing.steps},
+                system_reason=system_reason,
+            )
             self._apply_run_fields(existing, run)
             await session.execute(delete(RunStepORM).where(RunStepORM.run_id == run.id))
             for step in run.steps:
                 session.add(self._step_to_orm(run.id, step))
             await session.commit()
+
+    @staticmethod
+    def _audit_changes(
+        session: AsyncSession, run: Run, *, previous_status: str | None = None,
+        previous_steps: dict[int, str] | None = None, system_reason: str | None = None,
+    ) -> None:
+        """Persist each transition once, in the run/wave transaction.
+
+        No per-step sessions: parallel execution is consolidated by the runner
+        before calling the repository. Deleting runs never deletes these rows.
+        """
+        initiator = run.requested_by or {}
+        actor_id = str(initiator.get("id", ""))
+        actor_type = str(initiator.get("actor_type") or (
+            "yandex" if initiator.get("role") == "voice" else "panel" if actor_id else "system"
+        ))
+        actor = {
+            "actor_type": "system" if system_reason else actor_type,
+            "actor_id": "system" if system_reason else actor_id[:254],
+            "actor_name": "Система" if system_reason else str(initiator.get("display_name", actor_id))[:254],
+            "actor_role": "system" if system_reason else str(initiator.get("role", ""))[:32],
+        }
+        common = {"run_id": run.id, "mode_id": run.mode_id, "classroom_id": run.classroom_id}
+        if system_reason:
+            common.update(reason=system_reason, initiated_by={
+                key: initiator.get(key) for key in ("id", "display_name", "role", "actor_type")
+            })
+
+        def event(action: str, details: dict[str, Any], *, outcome: str = "success", target_type: str = "run", target_id: str = run.id) -> None:
+            session.add(AuditEventORM(
+                occurred_at=datetime.now(timezone.utc), **actor, action=action,
+                target_type=target_type, target_id=target_id[:254], outcome=outcome,
+                request_id=str(initiator.get("request_id", ""))[:128],
+                duration_ms=run.duration_ms if action == "run.finished" else None,
+                details=safe_details({**common, **details}),
+            ))
+
+        if previous_status is None:
+            event("run.created", {"policy": run.policy, "warnings": [w.model_dump() for w in run.warnings]})
+        for step in run.steps:
+            if step.status != "pending" and (previous_steps or {}).get(step.sequence) != step.status:
+                event("run.step", {
+                    "sequence": step.sequence, "device_name": step.device_name, "status": step.status,
+                    "before": step.before, "target": step.target, "after": step.after,
+                    "attempts": step.attempts, "error_code": step.error_code,
+                    "duration_ms": step.duration_ms,
+                }, outcome="failure" if step.status == "error" else "success",
+                    target_type="device", target_id=step.device_id)
+        if run.status != "running" and previous_status in {None, "running"}:
+            event("run.finished", {
+                "status": run.status, "error_code": run.error_code,
+                "counters": run.counters.model_dump(),
+            }, outcome="failure" if run.status == "failed" else "success")
 
     async def get_run(self, run_id: str) -> Run | None:
         """Собрать Run со шагами из БД; None, если не найден."""

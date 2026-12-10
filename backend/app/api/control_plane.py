@@ -1,9 +1,10 @@
 """Control Plane (C-01): план аудитории, карточки приборов, modes, preview, команды."""
 
+import math
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
 
 from app.api.errors import (
@@ -20,6 +21,7 @@ from app.device_adapter.in_memory import SEED_ZONES, seed_descriptors, seed_stat
 from app.mode_engine.catalog import MODES, get_mode
 from app.mode_engine.exceptions import ModeNotFoundError
 from app.mode_engine.models import PreviewResult
+from app.observability.audit import audit_request
 from app.security.internal_auth import require_internal_user
 
 router = APIRouter(
@@ -143,6 +145,49 @@ class CommandItem(BaseModel):
 
 class DeviceCommandBody(BaseModel):
     commands: list[CommandItem] = Field(default_factory=list)
+
+
+def _audit_command_value(value: Any) -> Any:
+    if value is None or isinstance(value, (bool, int)):
+        return value
+    if isinstance(value, float) and math.isfinite(value):
+        return value
+    if isinstance(value, str) and value in {
+        "auto", "cool", "heat", "fan_only", "dry", "eco", "high", "low", "medium",
+        "quiet", "turbo", "detected", "not_detected", "opened", "closed",
+    }:
+        return value
+    return {"omitted_type": type(value).__name__}
+
+
+async def _audit_device_command(
+    request: Request, classroomId: str, deviceId: str, body: DeviceCommandBody,
+) -> None:
+    """Capture safe intent before simulated errors and the mutation guard."""
+    commands = [
+        {
+            "type": command.type if command.type in {
+                "devices.capabilities.on_off", "devices.capabilities.range",
+                "devices.capabilities.mode", "devices.capabilities.toggle",
+                "devices.properties.float", "devices.properties.event",
+            } else "unsupported",
+            "instance": command.instance if command.instance in {
+                "on", "brightness", "open", "volume", "mute", "temperature",
+                "thermostat", "thermostat_mode", "fan_speed",
+                "humidity", "illumination", "motion",
+            } else "unsupported",
+            "value": _audit_command_value(command.value),
+        }
+        for command in body.commands
+    ]
+    audit_request(
+        request, action="device.command", target_type="device", target_id=deviceId,
+        classroom_id=classroomId, commands=commands,
+        target={
+            _INSTANCE_TO_STATE_KEY.get(command["instance"], command["instance"]): command["value"]
+            for command in commands
+        },
+    )
 
 
 class DeviceCommandResult(BaseModel):
@@ -394,19 +439,24 @@ async def device_command(
     classroomId: str,
     deviceId: str,
     body: DeviceCommandBody,
+    request: Request,
+    _audit: None = Depends(_audit_device_command),
     _simulate: None = Depends(simulate_error),
     _guard: None = Depends(mutation_guard),
 ) -> dict[str, Any]:
     """Ручное управление (S2): execute через адаптер, ошибки → конверт §1.1."""
     states = await in_memory_adapter.read([deviceId])
     if deviceId not in states:
+        audit_request(request, outcome="failure", error_code="not_found")
         raise ApiError("not_found", details={"device_id": deviceId})
+    audit_request(request, before=dict(states[deviceId].state))
 
     target: dict[str, Any] = {}
     for command in body.commands:
         key = _INSTANCE_TO_STATE_KEY.get(command.instance, command.instance)
         target[key] = command.value
     if not target:
+        audit_request(request, outcome="failure", error_code="validation_error")
         raise ApiError(
             "validation_error",
             "Пустой список commands.",
@@ -424,9 +474,16 @@ async def device_command(
             ),
         )
     except AdapterError as exc:
+        audit_request(
+            request, outcome="failure", error_code=exc.code, after=dict(states[deviceId].state),
+        )
         raise api_error_from_adapter(exc) from exc
 
     fresh = (await in_memory_adapter.read([deviceId]))[deviceId]
+    audit_request(
+        request, outcome="success", after=dict(fresh.state),
+        state_version=fresh.state_version, applied=result.applied,
+    )
     return {
         "device_id": deviceId,
         "state": dict(result.current),
@@ -524,6 +581,13 @@ _PREVIEW_EXAMPLE: dict[str, Any] = {
 }
 
 
+async def _audit_preview(request: Request, classroomId: str, modeId: str) -> None:
+    audit_request(
+        request, action="mode.preview", target_type="mode", target_id=modeId,
+        classroom_id=classroomId,
+    )
+
+
 @router.post(
     "/classrooms/{classroomId}/modes/{modeId}/preview",
     responses={
@@ -542,6 +606,8 @@ _PREVIEW_EXAMPLE: dict[str, Any] = {
 async def preview_mode(
     classroomId: str,
     modeId: str,
+    request: Request,
+    _audit: None = Depends(_audit_preview),
     _simulate: None = Depends(simulate_error),
 ) -> dict[str, Any]:
     """Preview (S4): реальный diff + предусловия, без команд адаптеру.
@@ -553,5 +619,12 @@ async def preview_mode(
     try:
         preview = await engine.preview(modeId, classroomId)
     except ModeNotFoundError:
+        audit_request(request, outcome="failure", error_code="not_found")
         raise ApiError("not_found", details={"mode_id": modeId}) from None
+    audit_request(
+        request, outcome="success" if preview.can_apply else "failure",
+        can_apply=preview.can_apply, blocking_reasons=list(preview.blocking_reasons),
+        warning_codes=[warning.code for warning in preview.warnings],
+        step_count=len(preview.steps), state_version=preview.state_version,
+    )
     return preview.model_dump(mode="json")

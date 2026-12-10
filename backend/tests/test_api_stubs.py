@@ -448,7 +448,10 @@ def test_yandex_voice_mode_switch_launches_catalog_run(
     run = wait_for_run(client, runs["items"][0]["id"])
     assert run["mode_id"] == "lecture"
     assert run["status"] == "applied"
-    assert run["requested_by"]["display_name"] == "Алиса"
+    assert run["requested_by"]["id"] == "teacher@example.test"
+    assert run["requested_by"]["display_name"] == "teacher@example.test"
+    assert run["requested_by"]["actor_type"] == "yandex"
+    assert run["requested_by"]["request_id"] == "mode-switch-lecture-True"
     assert run["counters"]["error"] == 0
 
     # Включение другого режима делает lecture неактивным и arrival активным.

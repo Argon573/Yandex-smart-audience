@@ -135,7 +135,7 @@ class ClassroomEngine:
             else:
                 run.duration_ms = 0
 
-            await self._repository.update_run(run)
+            await self._repository.update_run(run, system_reason="server_restart")
             self._runs[run.id] = run
             if run.idempotency_key:
                 fingerprint = self._run_fingerprint(
@@ -655,7 +655,9 @@ class ClassroomEngine:
             run.duration_ms = _elapsed_ms(run.started_at) if run.started_at else 0
             try:
                 if self._repository is not None:
-                    await self._repository.update_run(run)
+                    await self._repository.update_run(
+                        run, system_reason="shutdown" if isinstance(exc, asyncio.CancelledError) else "internal_error",
+                    )
             except Exception:
                 logger.exception("Failed to persist interrupted run %s", run.id)
             self._notify(run.id, {"type": "run.finished", "run": run.model_dump(mode="json")})
