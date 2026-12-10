@@ -17,9 +17,10 @@ from app.api.errors import (
     validation_error_handler,
 )
 from app.config import settings
-from app.deps import engine
+from app.deps import classrooms, run_repository
 from app.observability.middleware import RequestIdMiddleware
 from app.observability.audit import AuditMiddleware
+from app.observability.audit_retention import audit_retention_worker
 from app.observability.routes import router as observability_router
 from app.security.transport import TransportSecurityMiddleware
 
@@ -103,12 +104,15 @@ BASE_ERROR_RESPONSES = error_responses(
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """Старт: создание таблиц журнала runs/run_steps (Task 1, БД)."""
-    await engine.init_db()
-    await engine.recover_interrupted_runs()
+    await run_repository.init_db()
+    for room in classrooms.values():
+        await room.engine.recover_interrupted_runs()
     try:
-        yield
+        async with audit_retention_worker():
+            yield
     finally:
-        await engine.shutdown()
+        for room in classrooms.values():
+            await room.engine.shutdown()
 
 
 app = FastAPI(

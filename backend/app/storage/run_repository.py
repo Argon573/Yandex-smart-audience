@@ -23,26 +23,38 @@ class RunRepository:
     def __init__(
         self,
         session_factory: async_sessionmaker[AsyncSession] | None = None,
+        *, classroom_id: str | None = None,
     ) -> None:
         self._session_factory = session_factory or SessionLocal
+        self.classroom_id = classroom_id
 
     async def init_db(self) -> None:
         """Создание таблиц при старте приложения (lifespan)."""
         await init_db()
 
+    def _check_classroom(self, classroom_id: str) -> None:
+        if self.classroom_id is not None and classroom_id != self.classroom_id:
+            raise ValueError("Run does not belong to the scoped classroom repository.")
+
     async def save_run(self, run: Run) -> None:
         """Вставить run и все его шаги (идемпотентно по id: replace)."""
+        self._check_classroom(run.classroom_id)
         async with self._session_factory() as session:
-            previous_status = await session.scalar(select(RunORM.status).where(RunORM.id == run.id))
+            previous = (await session.execute(
+                select(RunORM.status, RunORM.classroom_id).where(RunORM.id == run.id)
+            )).one_or_none()
+            if previous is not None:
+                self._check_classroom(previous.classroom_id)
             await session.execute(delete(RunORM).where(RunORM.id == run.id))
             await session.execute(delete(RunStepORM).where(RunStepORM.run_id == run.id))
             session.add(self._to_orm(run))
-            if previous_status is None:
+            if previous is None:
                 self._audit_changes(session, run)
             await session.commit()
 
     async def update_run(self, run: Run, *, system_reason: str | None = None) -> None:
         """Обновить статус, counters, итог и шаги существующего run."""
+        self._check_classroom(run.classroom_id)
         async with self._session_factory() as session:
             existing = await session.get(RunORM, run.id)
             if existing is None:
@@ -51,6 +63,7 @@ class RunRepository:
                 await session.commit()
                 return
 
+            self._check_classroom(existing.classroom_id)
             self._audit_changes(
                 session, run, previous_status=existing.status,
                 previous_steps={step.sequence: step.status for step in existing.steps},
@@ -119,7 +132,7 @@ class RunRepository:
         """Собрать Run со шагами из БД; None, если не найден."""
         async with self._session_factory() as session:
             row = await session.get(RunORM, run_id)
-            if row is None:
+            if row is None or (self.classroom_id is not None and row.classroom_id != self.classroom_id):
                 return None
             # форсируем загрузку steps (selectin)
             _ = list(row.steps)
@@ -134,6 +147,8 @@ class RunRepository:
                 .order_by(RunORM.created_at.desc())
                 .limit(1)
             )
+            if self.classroom_id is not None:
+                query = query.where(RunORM.classroom_id == self.classroom_id)
             row = (await session.execute(query)).scalars().first()
             return self._to_domain(row) if row is not None else None
 
@@ -145,6 +160,8 @@ class RunRepository:
                 .where(RunORM.status == "running")
                 .order_by(RunORM.created_at)
             )
+            if self.classroom_id is not None:
+                query = query.where(RunORM.classroom_id == self.classroom_id)
             rows = (await session.execute(query)).scalars().all()
             return [self._to_domain(row) for row in rows]
 
@@ -152,6 +169,7 @@ class RunRepository:
         self,
         *,
         classroom_id: str | None = None,
+        classroom_ids: list[str] | None = None,
         mode_id: str | None = None,
         status: str | None = None,
         limit: int = 50,
@@ -161,6 +179,13 @@ class RunRepository:
         async with self._session_factory() as session:
             query = select(RunORM)
             count_query = select(func.count()).select_from(RunORM)
+
+            if self.classroom_id is not None:
+                query = query.where(RunORM.classroom_id == self.classroom_id)
+                count_query = count_query.where(RunORM.classroom_id == self.classroom_id)
+            if classroom_ids is not None:
+                query = query.where(RunORM.classroom_id.in_(classroom_ids))
+                count_query = count_query.where(RunORM.classroom_id.in_(classroom_ids))
 
             if classroom_id is not None:
                 query = query.where(RunORM.classroom_id == classroom_id)
@@ -186,7 +211,14 @@ class RunRepository:
         # таблиц может ещё не быть (до первого lifespan) — сначала create_all
         await self.init_db()
         async with self._session_factory() as session:
-            result = await session.execute(delete(RunORM))
+            ids = select(RunORM.id)
+            if self.classroom_id is not None:
+                ids = ids.where(RunORM.classroom_id == self.classroom_id)
+            await session.execute(delete(RunStepORM).where(RunStepORM.run_id.in_(ids)))
+            statement = delete(RunORM)
+            if self.classroom_id is not None:
+                statement = statement.where(RunORM.classroom_id == self.classroom_id)
+            result = await session.execute(statement)
             await session.commit()
             return int(result.rowcount or 0)
 

@@ -9,7 +9,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Form, Header, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -39,7 +39,7 @@ LOGIN_PAGE = """
 <head><meta charset="utf-8"><title>Вход — Умная аудитория</title></head>
 <body>
   <h1>Умная аудитория — вход</h1>
-  <p>Войдите в тестовую аудиторию и подтвердите доступ для Алисы.</p>
+  <p>Войдите, чтобы выбрать доступные аудитории для Алисы.</p>
   <form method="post" action="/oauth/authorize">
     <input type="hidden" name="client_id" value="{client_id}">
     <input type="hidden" name="redirect_uri" value="{redirect_uri}">
@@ -49,7 +49,7 @@ LOGIN_PAGE = """
     <label>Email <input type="email" name="email" required></label>
     <label>Пароль <input type="password" name="password" required></label>
     <label><input type="checkbox" name="consent" value="true" required>
-      Разрешаю Алисе управлять симулятором аудитории</label>
+      Разрешаю подключение Алисы к доступным мне аудиториям</label>
     <button type="submit">Войти и разрешить</button>
   </form>
 </body>
@@ -203,7 +203,8 @@ async def authorize_submit(
     scope: str = Form(default=SCOPE),
     consent: str = Form(default=""),
     flow_token: str = Form(default=""),
-) -> RedirectResponse:
+    classroom_ids: list[str] | None = Form(default=None),
+) -> Response:
     audit_request(request, action="oauth.authorize", target_type="oauth_link", target_id="yandex")
     if not _redirect_allowed(redirect_uri):
         _authorize_failure(request, email, "invalid_redirect_uri")
@@ -273,6 +274,84 @@ async def authorize_submit(
         actor_name=(account.display_name if account else "") or linked_user_id,
         actor_role="voice",
     )
+    from app.security.classroom_access import yandex_classroom_ids
+    allowed = await yandex_classroom_ids(linked_user_id, session)
+    if not allowed:
+        _authorize_failure(request, email, "access_denied")
+        await commit_with_audit(session, request, status_code=302)
+        return RedirectResponse(_with_query(redirect_uri, {"error": "access_denied", "state": state}), status_code=302)
+    if classroom_ids is None and len(allowed) > 1:
+        consent_token = secrets.token_urlsafe(32)
+        session.add(OAuthGrantORM(
+            token_hash=_hash(consent_token), kind="consent", family_id=str(uuid4()),
+            client_id=client_id, user_id=linked_user_id, redirect_uri=redirect_uri,
+            state=state, scope=scope, classroom_ids=allowed,
+            expires_at=_now() + timedelta(minutes=5), revoked=False, consumed=False, created_at=_now(),
+        ))
+        audit_request(request, action="oauth.selection_opened", target_id=linked_user_id)
+        await commit_with_audit(session, request)
+        return HTMLResponse(_selection_page(consent_token, allowed))
+    selected = classroom_ids if classroom_ids is not None else allowed
+    if not selected or len(selected) != len(set(selected)) or not set(selected).issubset(allowed):
+        audit_request(request, outcome="failure", error_code="access_denied")
+        await commit_with_audit(session, request, status_code=403)
+        raise _client_error("access_denied", 403)
+    return await _authorization_redirect(request, session, flow, linked_user_id, selected)
+
+
+def _selection_page(consent_token: str, classroom_ids: list[str]) -> str:
+    from app.classroom_core.catalog import CLASSROOM_NAMES
+
+    choices = "".join(
+        f'<label><input type="checkbox" name="classroom_ids" value="{_safe_template(item)}">'
+        f'{_safe_template(CLASSROOM_NAMES[item])}</label><br>' for item in classroom_ids
+    )
+    return (
+        '<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><title>Аудитории для Алисы</title></head>'
+        '<body><h1>Выберите аудитории для Алисы</h1><p>Будут доступны только выбранные аудитории.</p>'
+        '<form method="post" action="/oauth/authorize/consent">'
+        f'<input type="hidden" name="consent_token" value="{_safe_template(consent_token)}">'
+        f'{choices}<label><input type="checkbox" name="consent" value="true" required>'
+        'Разрешаю Алисе управлять выбранными аудиториями</label>'
+        '<button type="submit">Подключить</button></form></body></html>'
+    )
+
+
+@router.post("/authorize/consent", dependencies=[Depends(oauth_authorize_post_limit)])
+async def authorize_consent(
+    request: Request, session: Session,
+    consent_token: str = Form(default=""),
+    classroom_ids: list[str] = Form(default=[]),
+    consent: str = Form(default=""),
+) -> RedirectResponse:
+    from app.security.classroom_access import yandex_classroom_ids
+
+    audit_request(request, action="oauth.authorize", target_type="oauth_link", target_id="yandex")
+    source = await session.scalar(
+        update(OAuthGrantORM).where(
+            OAuthGrantORM.token_hash == _hash(consent_token), OAuthGrantORM.kind == "consent",
+            OAuthGrantORM.consumed.is_(False), OAuthGrantORM.revoked.is_(False),
+            OAuthGrantORM.expires_at > _now(),
+        ).values(consumed=True).returning(OAuthGrantORM)
+        .execution_options(synchronize_session=False, populate_existing=True)
+    )
+    if source is None or not _redirect_allowed(source.redirect_uri) or source.client_id != settings.YANDEX_CLIENT_ID:
+        raise _client_error("invalid_request")
+    allowed = set(await yandex_classroom_ids(source.user_id, session)) & set(source.classroom_ids or [])
+    if (consent.lower() not in {"true", "on", "1"} or not classroom_ids
+            or len(classroom_ids) != len(set(classroom_ids)) or not set(classroom_ids).issubset(allowed)):
+        audit_request(request, outcome="failure", error_code="access_denied")
+        await commit_with_audit(session, request, status_code=403)
+        raise _client_error("access_denied", 403)
+    set_actor(request, actor_type="yandex", actor_id=source.user_id,
+              actor_name=source.user_id, actor_role="voice")
+    return await _authorization_redirect(request, session, source, source.user_id, classroom_ids)
+
+
+async def _authorization_redirect(
+    request: Request, session: AsyncSession, source: OAuthGrantORM,
+    linked_user_id: str, classroom_ids: list[str],
+) -> RedirectResponse:
     code = secrets.token_urlsafe(32)
     now = _now()
     session.add(
@@ -280,23 +359,25 @@ async def authorize_submit(
             token_hash=_hash(code),
             kind="code",
             family_id=str(uuid4()),
-            client_id=client_id,
+            client_id=source.client_id,
             user_id=linked_user_id,
-            redirect_uri=redirect_uri,
-            state=state,
-            scope=scope,
+            redirect_uri=source.redirect_uri,
+            state=source.state,
+            scope=source.scope,
+            classroom_ids=list(classroom_ids),
             expires_at=now + timedelta(seconds=AUTH_CODE_TTL_SECONDS),
             revoked=False,
             consumed=False,
             created_at=now,
         )
     )
-    audit_request(request, target_id=linked_user_id, outcome="success", consent_granted=True)
+    audit_request(request, target_id=linked_user_id, outcome="success", consent_granted=True,
+                  classroom_ids=classroom_ids)
     await commit_with_audit(session, request, status_code=302)
     return RedirectResponse(
         _with_query(
-            redirect_uri,
-            {"code": code, "state": state, "client_id": client_id, "scope": scope},
+            source.redirect_uri,
+            {"code": code, "state": source.state, "client_id": source.client_id, "scope": source.scope},
         ),
         status_code=302,
     )
@@ -430,12 +511,14 @@ async def _issue_tokens(
                 token_hash=_hash(access), kind="access", family_id=source.family_id,
                 client_id=source.client_id, user_id=source.user_id, redirect_uri="",
                 scope=source.scope, expires_at=now + timedelta(seconds=ACCESS_TTL_SECONDS),
+                classroom_ids=source.classroom_ids,
                 revoked=False, consumed=False, created_at=now,
             ),
             OAuthGrantORM(
                 token_hash=_hash(refresh), kind="refresh", family_id=source.family_id,
                 client_id=source.client_id, user_id=source.user_id, redirect_uri="",
                 scope=source.scope, expires_at=now + timedelta(days=30),
+                classroom_ids=source.classroom_ids,
                 revoked=False, consumed=False, created_at=now,
             ),
         ]
@@ -469,6 +552,11 @@ async def authenticate_access_token(
         or grant.revoked
         or _as_utc(grant.expires_at) <= _now()
     ):
+        raise _client_error("invalid_token", 401)
+    account = await find_account(session, grant.user_id)
+    if account is not None and (not account.active or not account.yandex_enabled):
+        raise _client_error("invalid_token", 401)
+    if account is None and grant.user_id != settings.YANDEX_DEMO_EMAIL.strip().casefold():
         raise _client_error("invalid_token", 401)
     return grant
 

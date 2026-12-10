@@ -1,5 +1,7 @@
 from fastapi.testclient import TestClient
 
+from app.classroom_core.catalog import DEFAULT_CLASSROOM_ID
+
 DEVICE_IDS = {f"D{i:02d}" for i in range(1, 13)}
 
 
@@ -46,7 +48,7 @@ def test_room_zone_grouping(client: TestClient) -> None:
 
 
 def test_device_card_has_specs(client: TestClient) -> None:
-    response = client.get("/api/v1/classrooms/x/devices/D08")
+    response = client.get(f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/devices/D08")
     assert response.status_code == 200
     body = response.json()
     assert body["zone_id"] == "Z2"
@@ -56,6 +58,6 @@ def test_device_card_has_specs(client: TestClient) -> None:
 
 
 def test_device_not_found_envelope(client: TestClient) -> None:
-    response = client.get("/api/v1/classrooms/x/devices/D99")
+    response = client.get(f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/devices/D99")
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "not_found"

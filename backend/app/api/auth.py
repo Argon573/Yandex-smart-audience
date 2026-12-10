@@ -18,6 +18,7 @@ from app.security.internal_auth import (
 )
 from app.security.rate_limit import app_login_limit, app_refresh_limit
 from app.storage.db import get_session
+from app.security.classroom_access import panel_classroom_ids
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 
@@ -88,6 +89,7 @@ async def logout(
 @router.get("/me")
 async def me(
     user: InternalUser = Depends(get_current_internal_user),
+    session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
     return {
         "id": user.id,
@@ -95,6 +97,7 @@ async def me(
         "display_name": user.display_name or user.email,
         "role": user.role,
         "scopes": [f"role:{user.role}"],
+        "classroom_ids": await panel_classroom_ids(user, session),
     }
 
 

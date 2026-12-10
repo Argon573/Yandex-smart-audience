@@ -87,6 +87,8 @@ class OAuthGrantORM(Base):
     redirect_uri: Mapped[str] = mapped_column(Text, nullable=False, default="")
     state: Mapped[str] = mapped_column(String(1024), nullable=False, default="")
     scope: Mapped[str] = mapped_column(String(256), nullable=False)
+    # NULL denotes a legacy grant, restricted to the original classroom.
+    classroom_ids: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     revoked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     consumed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
@@ -105,6 +107,9 @@ class TeacherAccountORM(Base):
     panel_role: Mapped[str] = mapped_column(String(16), nullable=False, default="teacher")
     yandex_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    classroom_ids: Mapped[list[str]] = mapped_column(
+        JSON, nullable=False, default=list
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 

@@ -970,7 +970,7 @@ class ClassroomEngine:
         """Сброс журнала: память + SQLite. Возвращает число удалённых runs."""
         count = self.clear_runs()
         if self._repository is not None:
-            await self._repository.clear_all()
+            count = await self._repository.clear_all()
         return count
 
     def _reset_all(self) -> None:

@@ -9,7 +9,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.errors import ApiError
@@ -30,7 +30,8 @@ from app.security.internal_auth import (
 )
 from app.security.passwords import hash_password
 from app.storage.db import get_session
-from app.storage.models import AuditEventORM, TeacherAccountORM
+from app.storage.models import AuditEventORM, OAuthGrantORM, TeacherAccountORM
+from app.security.classroom_access import validate_classroom_ids
 
 require_admin = require_roles("admin")
 
@@ -50,6 +51,7 @@ class CreateUserBody(BaseModel):
     display_name: str = Field(default="", max_length=128)
     panel_role: PanelRole = "teacher"
     yandex_enabled: bool = False
+    classroom_ids: list[str] = Field(default_factory=list, max_length=200)
 
 
 class UpdateUserBody(BaseModel):
@@ -59,6 +61,7 @@ class UpdateUserBody(BaseModel):
     panel_role: PanelRole | None = None
     yandex_enabled: bool | None = None
     active: bool | None = None
+    classroom_ids: list[str] | None = Field(default=None, max_length=200)
 
 
 def _serialize(account: TeacherAccountORM) -> dict[str, Any]:
@@ -69,6 +72,7 @@ def _serialize(account: TeacherAccountORM) -> dict[str, Any]:
         "panel_role": account.panel_role,
         "yandex_enabled": account.yandex_enabled,
         "active": account.active,
+        "classroom_ids": list(account.classroom_ids or []),
         "created_at": account.created_at.isoformat() if account.created_at else None,
     }
 
@@ -112,6 +116,7 @@ async def create_user(
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
     email = normalize_email(body.email)
+    classroom_ids = validate_classroom_ids(body.classroom_ids)
     audit_request(request, target_type="user", target_id=email, email=email,
                   panel_role=body.panel_role, yandex_enabled=body.yandex_enabled)
     if not is_valid_email(email):
@@ -134,6 +139,7 @@ async def create_user(
         created_at=datetime.now(timezone.utc),
     )
     session.add(account)
+    account.classroom_ids = classroom_ids
     audit_request(request, target_id=account.id, after=_serialize(account))
     await commit_with_audit(session, request, status_code=201)
     await session.refresh(account)
@@ -151,6 +157,8 @@ async def update_user(
     account = await _get_account(session, userId)
     before = _serialize(account)
     audit_request(request, before=before)
+    if body.classroom_ids is not None:
+        account.classroom_ids = validate_classroom_ids(body.classroom_ids)
     if body.display_name is not None:
         account.display_name = body.display_name.strip()
     if body.panel_role is not None:
@@ -165,6 +173,8 @@ async def update_user(
         deactivated = not body.active
     if deactivated:
         await revoke_panel_sessions(session, account.email, commit=False)
+    if deactivated or body.yandex_enabled is False:
+        await _revoke_yandex(session, account.email)
     after = _serialize(account)
     audit_request(request, after=after,
                   changed_fields=[key for key in before if before[key] != after[key]],
@@ -206,8 +216,16 @@ async def delete_user(
     email = account.email
     await session.delete(account)
     await revoke_panel_sessions(session, email, commit=False)
+    await _revoke_yandex(session, email)
     audit_request(request, sessions_revoked=True)
     await commit_with_audit(session, request, status_code=204)
+
+
+async def _revoke_yandex(session: AsyncSession, email: str) -> None:
+    await session.execute(update(OAuthGrantORM).where(
+        OAuthGrantORM.user_id == email,
+        OAuthGrantORM.kind.in_(("code", "consent", "access", "refresh")),
+    ).values(revoked=True))
 
 
 @router.get("/audit")

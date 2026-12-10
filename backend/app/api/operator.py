@@ -11,7 +11,9 @@ from app.observability.metrics import provider_action_success_rate, provider_act
 from app.observability.audit import audit_request, request_actor
 from app.api.mutation_guard import mutation_guard
 from app.config import settings
-from app.deps import engine, in_memory_adapter
+from app.deps import ClassroomContext
+from app.security.classroom_access import require_classroom
+from app.provider import virtual_modes
 from app.device_adapter.dto import AdapterError, Fault
 from app.security.internal_auth import require_roles
 
@@ -214,15 +216,16 @@ async def inject_fault(
     _audit: None = Depends(_audit_fault_injection),
     _simulate: None = Depends(simulate_error),
     _guard: None = Depends(mutation_guard),
+    room: ClassroomContext = Depends(require_classroom),
 ) -> dict[str, Any]:
     """Создать активный fault (kind: unavailable | latency | error)."""
     before = [
-        _fault_details(fault) for fault in in_memory_adapter.list_faults()
+        _fault_details(fault) for fault in room.adapter.list_faults()
         if fault.device_id == body.device_id
     ]
     audit_request(request, before=before)
     try:
-        fault = in_memory_adapter.inject_fault(
+        fault = room.adapter.inject_fault(
             body.device_id,
             body.kind,
             value_ms=body.value_ms,
@@ -246,17 +249,18 @@ async def inject_fault(
     "/classrooms/{classroomId}/simulator/faults",
     responses={200: {"model": FaultList, "description": "Активные faults и broken_devices."}},
 )
-async def list_faults(classroomId: str) -> dict[str, Any]:
-    items = in_memory_adapter.list_faults()
+async def list_faults(classroomId: str, room: ClassroomContext = Depends(require_classroom)) -> dict[str, Any]:
+    items = room.adapter.list_faults()
     return {
         "items": [f.model_dump(mode="json") for f in items],
         "total": len(items),
         "limit": 50,
         "offset": 0,
-        "broken_devices": in_memory_adapter.broken_devices,
+        "broken_devices": room.adapter.broken_devices,
     }
 
 
+@router.delete("/classrooms/{classroomId}/simulator/faults/{faultId}")
 @router.delete(
     "/simulator/faults/{faultId}",
     responses={200: {"model": FaultDeleted, "description": "Снятие fault, идемпотентно."}},
@@ -266,11 +270,12 @@ async def delete_fault(
     request: Request,
     _audit: None = Depends(_audit_fault_deletion),
     _guard: None = Depends(mutation_guard),
+    room: ClassroomContext = Depends(require_classroom),
 ) -> dict[str, Any]:
     """Снять fault. Идемпотентно: неактивный/неизвестный → active=false."""
-    fault = next((fault for fault in in_memory_adapter.list_faults() if fault.id == faultId), None)
-    audit_request(request, before=_fault_details(fault) if fault else {"active": False})
-    changed = in_memory_adapter.remove_fault(faultId)
+    fault = next((fault for fault in room.adapter.list_faults() if fault.id == faultId), None)
+    audit_request(request, classroom_id=room.id, before=_fault_details(fault) if fault else {"active": False})
+    changed = room.adapter.remove_fault(faultId)
     audit_request(
         request, outcome="success", changed=changed,
         device_id=fault.device_id if fault else None,
@@ -306,27 +311,28 @@ async def set_occupancy(
     _audit: None = Depends(_audit_occupancy),
     _simulate: None = Depends(simulate_error),
     _guard: None = Depends(mutation_guard),
+    room: ClassroomContext = Depends(require_classroom),
 ) -> dict[str, Any]:
     """Установить motion D11 и presence_minutes (предусловия режимов)."""
-    states = await in_memory_adapter.read(["D11"])
+    states = await room.adapter.read(["D11"])
     before = {
         "state": dict(states["D11"].state) if "D11" in states else None,
-        "presence_minutes": in_memory_adapter.presence_minutes,
+        "presence_minutes": room.adapter.presence_minutes,
     }
     audit_request(request, before=before)
     motion = "detected" if body.detected else "not_detected"
-    in_memory_adapter.presence_minutes = body.presence_minutes
+    room.adapter.presence_minutes = body.presence_minutes
     try:
-        state = await in_memory_adapter.set_state("D11", {"motion": motion})
+        state = await room.adapter.set_state("D11", {"motion": motion})
     except AdapterError as exc:
         audit_request(
             request, outcome="failure", error_code=exc.code,
-            after={"state": before["state"], "presence_minutes": in_memory_adapter.presence_minutes},
+            after={"state": before["state"], "presence_minutes": room.adapter.presence_minutes},
         )
         raise api_error_from_adapter(exc) from exc
     audit_request(
         request, outcome="success",
-        after={"state": dict(state.state), "presence_minutes": in_memory_adapter.presence_minutes},
+        after={"state": dict(state.state), "presence_minutes": room.adapter.presence_minutes},
         state_version=state.state_version,
     )
     return {
@@ -347,23 +353,25 @@ async def reset_simulator(
     request: Request,
     _audit: None = Depends(_audit_reset),
     _guard: None = Depends(mutation_guard),
+    room: ClassroomContext = Depends(require_classroom),
 ) -> dict[str, Any]:
     """Сброс seed + faults + журнал запусков (AC-02 «чистый старт»)."""
-    before_states = await in_memory_adapter.read()
-    _, run_count = engine.list_runs(limit=1)
+    before_states = await room.adapter.read()
+    _, run_count = await room.repository.list_runs(limit=1)
     audit_request(
         request,
         before={
-            "device_count": len(before_states), "fault_count": len(in_memory_adapter.list_faults()),
-            "run_count": run_count, "presence_minutes": in_memory_adapter.presence_minutes,
+            "device_count": len(before_states), "fault_count": len(room.adapter.list_faults()),
+            "run_count": run_count, "presence_minutes": room.adapter.presence_minutes,
         },
     )
-    faults_cleared = in_memory_adapter.clear_faults()
+    faults_cleared = room.adapter.clear_faults()
     audit_request(request, faults_cleared=faults_cleared)
-    restored_devices = len(await in_memory_adapter.reset())
+    restored_devices = len(await room.adapter.reset())
     audit_request(request, restored_devices=restored_devices)
-    runs_cleared = await engine.aclear_runs()
-    states = await in_memory_adapter.read()
+    runs_cleared = await room.engine.aclear_runs()
+    virtual_modes.reset(room.id)
+    states = await room.adapter.read()
     audit_request(
         request, outcome="success", faults_cleared=faults_cleared,
         restored_devices=restored_devices, runs_cleared=runs_cleared,
@@ -407,18 +415,19 @@ async def reset_simulator(
         }
     },
 )
-async def adapter_health(classroomId: str) -> dict[str, Any]:
+async def adapter_health(classroomId: str, room: ClassroomContext = Depends(require_classroom)) -> dict[str, Any]:
     """Health адаптера (S8): degraded при активных faults."""
-    info = await in_memory_adapter.health()
+    info = await room.adapter.health()
     return {
         "adapter": info.adapter,
         "status": info.status,
         "checked_at": info.checked_at.isoformat() if info.checked_at else None,
         "devices": info.devices,
-        "broken_devices": in_memory_adapter.broken_devices,
+        "broken_devices": room.adapter.broken_devices,
     }
 
 
+@router.get("/classrooms/{classroomId}/summary")
 @router.get(
     "/summary",
     responses={
@@ -428,16 +437,16 @@ async def adapter_health(classroomId: str) -> dict[str, Any]:
         }
     },
 )
-async def summary(window: str = "1h") -> dict[str, Any]:
+async def summary(window: str = "1h", room: ClassroomContext = Depends(require_classroom)) -> dict[str, Any]:
     """Сводка S8/S9: runs, adapter, ошибки. Данные из журнала engine."""
-    items, _ = engine.list_runs(limit=200)
+    items, _ = await room.repository.list_runs(limit=200)
     applied = sum(1 for r in items if r.status == "applied")
     failed = sum(1 for r in items if r.status == "failed")
     running = sum(1 for r in items if r.status == "running")
     partial = sum(
         1 for r in items if r.status == "failed" and r.counters.applied > 0
     )
-    health = await in_memory_adapter.health()
+    health = await room.adapter.health()
 
     errors: list[dict[str, Any]] = []
     for run in items:
@@ -463,8 +472,8 @@ async def summary(window: str = "1h") -> dict[str, Any]:
         },
         "errors": errors,
         "voice": {
-            "actions_total": provider_actions_total(),
-            "success_rate": provider_action_success_rate(),
+            "actions_total": provider_actions_total(room.id),
+            "success_rate": provider_action_success_rate(room.id),
         },
         "energy": {"devices_off_after_finish": 0, "estimated_watts_saved": 0},
         "generated_at": datetime.now(timezone.utc).isoformat(),

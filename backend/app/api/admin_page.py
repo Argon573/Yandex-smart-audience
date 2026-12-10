@@ -52,6 +52,17 @@ ADMIN_PAGE = """<!DOCTYPE html>
   .create-grid { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
   .create-grid label { min-width: 180px; }
   .checkbox { display: flex; align-items: center; gap: 6px; font-size: 14px; }
+  .classroom-fieldset { border: 1px solid rgba(128,128,128,.35); border-radius: 6px; padding: 10px; margin: 0; min-width: 0; }
+  .create-grid > .classroom-fieldset { flex-basis: 100%; }
+  .classroom-options { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+  .classroom-options label { min-width: 0; }
+  .classroom-hint { margin-top: 6px; }
+  .classroom-editor { min-width: 180px; }
+  .classroom-editor summary { cursor: pointer; }
+  .classroom-editor summary .muted { display: block; }
+  .classroom-editor .classroom-fieldset { margin: 8px 0; }
+  .users-scroll { overflow-x: auto; }
+  .users-table { min-width: 900px; }
   .hidden { display: none; }
   header.bar { display: flex; justify-content: space-between; align-items: center; max-width: 980px; }
   button:disabled { cursor: default; opacity: .5; }
@@ -105,23 +116,28 @@ ADMIN_PAGE = """<!DOCTYPE html>
         </select>
       </label>
       <label class="checkbox"><input type="checkbox" id="new-yandex"> Доступ к Алисе (OAuth)</label>
-      <button type="submit">Создать</button>
+      <fieldset id="new-classrooms" class="classroom-fieldset" disabled aria-describedby="new-classroom-hint">
+        <legend>Доступ к аудиториям</legend>
+        <div id="new-classroom-options" class="classroom-options"></div>
+      </fieldset>
+      <div id="new-classroom-hint" class="muted" role="status">Загрузка аудиторий…</div>
+      <button id="create-user" type="submit" disabled>Создать</button>
     </form>
     <div class="muted" style="margin-top:8px">
       Временный пароль показывается один раз при создании. Публичной регистрации нет.
     </div>
   </div>
 
-  <h2>Учётные записи</h2>
-  <div class="card" style="padding:0">
-    <table>
+  <h2>Учётные записи <button id="users-refresh" class="small" type="button">Обновить</button></h2>
+  <div class="card users-scroll" style="padding:0">
+    <table class="users-table">
       <thead>
         <tr>
-          <th>Email</th><th>Имя</th><th>Роль</th><th>Алиса</th><th>Статус</th><th>Действия</th>
+          <th>Email</th><th>Имя</th><th>Роль</th><th>Аудитории</th><th>Алиса</th><th>Статус</th><th>Действия</th>
         </tr>
       </thead>
       <tbody id="users-body">
-        <tr><td colspan="6" class="muted">Загрузка…</td></tr>
+        <tr><td colspan="7" class="muted">Загрузка…</td></tr>
       </tbody>
     </table>
   </div>
@@ -193,6 +209,17 @@ ADMIN_PAGE = """<!DOCTYPE html>
   const logoutButton = document.getElementById('logout');
   const notice = document.getElementById('notice');
   const usersBody = document.getElementById('users-body');
+  const usersRefresh = document.getElementById('users-refresh');
+  const newRole = document.getElementById('new-role');
+  const newClassrooms = document.getElementById('new-classrooms');
+  const newClassroomOptions = document.getElementById('new-classroom-options');
+  const newClassroomHint = document.getElementById('new-classroom-hint');
+  const createButton = document.getElementById('create-user');
+  let classroomCatalog = [];
+  let classroomsReady = false;
+  let classroomError = '';
+  let creatingUser = false;
+  let usersRequestVersion = 0;
   const auditView = document.getElementById('audit-view');
   const auditForm = document.getElementById('audit-filters');
   const auditBody = document.getElementById('audit-body');
@@ -218,6 +245,13 @@ ADMIN_PAGE = """<!DOCTYPE html>
     panelView.classList.add('hidden');
     loginView.classList.remove('hidden');
     logoutButton.classList.add('hidden');
+    usersRequestVersion += 1;
+    classroomsReady = false;
+    classroomCatalog = [];
+    classroomError = '';
+    usersBody.innerHTML = '';
+    newClassroomOptions.innerHTML = '';
+    updateClassroomControls();
     clearAudit();
     if (message) renderNotice(message, 'error');
   }
@@ -243,6 +277,50 @@ ADMIN_PAGE = """<!DOCTYPE html>
     return String(value).replace(/[&<>"']/g, function (ch) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
     });
+  }
+
+  function selectedClassrooms(container) {
+    return Array.from(container.querySelectorAll('input[name="classroom_ids"]:checked'), function (input) {
+      return input.value;
+    });
+  }
+
+  function classroomChoices(selected) {
+    if (!classroomCatalog.length) return '<span class="muted">Аудитории не найдены.</span>';
+    return classroomCatalog.map(function (room) {
+      return '<label class="checkbox"><input type="checkbox" name="classroom_ids" value="' +
+        escapeHtml(room.id) + '"' + (selected.includes(room.id) ? ' checked' : '') + '> ' +
+        escapeHtml(room.name) + '</label>';
+    }).join('');
+  }
+
+  function classroomSummary(ids) {
+    return ids.map(function (id) {
+      const room = classroomCatalog.find(function (item) { return item.id === id; });
+      return room ? room.name : id;
+    }).join(', ') || 'Нет доступа';
+  }
+
+  function updateClassroomControls() {
+    const isAdmin = newRole.value === 'admin';
+    newClassrooms.disabled = !classroomsReady || isAdmin || creatingUser;
+    createButton.disabled = !classroomsReady || creatingUser;
+    newClassroomHint.textContent = classroomError || (!classroomsReady ? 'Загрузка аудиторий…' :
+      isAdmin ? 'Роль admin даёт доступ ко всем существующим аудиториям.' :
+      'Выберите разрешённые аудитории. Без выбора у аккаунта не будет доступа к аудиториям.');
+  }
+
+  function classroomEditor(user) {
+    if (user.panel_role === 'admin') {
+      return '<span>Все аудитории</span><div class="muted">Доступ по роли admin</div>';
+    }
+    return '<details class="classroom-editor"><summary>' + escapeHtml(classroomSummary(user.classroom_ids || [])) +
+      '<span class="muted">Изменить доступы</span></summary>' +
+      '<fieldset class="classroom-fieldset"><legend>Доступ к аудиториям</legend>' +
+      '<div class="classroom-options">' + classroomChoices(user.classroom_ids || []) + '</div></fieldset>' +
+      '<div class="row-actions"><button class="small" data-action="classrooms" type="button">Сохранить доступы</button>' +
+      '<button class="small" data-action="classrooms-cancel" type="button">Отмена</button></div>' +
+      '<div class="muted classroom-hint">Без выбора — нет доступа к аудиториям.</div></details>';
   }
 
   async function refreshSession() {
@@ -290,10 +368,20 @@ ADMIN_PAGE = """<!DOCTYPE html>
   }
 
   async function loadUsers() {
+    const requestVersion = ++usersRequestVersion;
+    classroomsReady = false;
+    classroomError = '';
+    usersRefresh.disabled = true;
+    updateClassroomControls();
     try {
+      const rooms = await api('/api/v1/classrooms?limit=200');
       const data = await api('/api/v1/admin/users?limit=200');
+      if (requestVersion !== usersRequestVersion || !token()) return;
+      classroomCatalog = rooms.items;
+      newClassroomOptions.innerHTML = classroomChoices(selectedClassrooms(newClassroomOptions));
+      classroomsReady = true;
       if (!data.items.length) {
-        usersBody.innerHTML = '<tr><td colspan="6" class="muted">Учётных записей пока нет.</td></tr>';
+        usersBody.innerHTML = '<tr><td colspan="7" class="muted">Учётных записей пока нет.</td></tr>';
         return;
       }
       usersBody.innerHTML = data.items.map(function (user) {
@@ -303,10 +391,12 @@ ADMIN_PAGE = """<!DOCTYPE html>
         const status = user.active
           ? '<span class="badge on">активен</span>'
           : '<span class="badge off">отключён</span>';
-        return '<tr data-id="' + escapeHtml(user.id) + '" data-email="' + escapeHtml(user.email) + '">' +
+        return '<tr data-id="' + escapeHtml(user.id) + '" data-email="' + escapeHtml(user.email) +
+          '" data-classroom-ids="' + escapeHtml(JSON.stringify(user.classroom_ids || [])) + '">' +
           '<td>' + escapeHtml(user.email) + '</td>' +
           '<td>' + escapeHtml(user.display_name || '—') + '</td>' +
           '<td>' + escapeHtml(user.panel_role) + '</td>' +
+          '<td>' + classroomEditor(user) + '</td>' +
           '<td>' + yandex + '</td>' +
           '<td>' + status + '</td>' +
           '<td><div class="row-actions">' +
@@ -320,12 +410,23 @@ ADMIN_PAGE = """<!DOCTYPE html>
         '</tr>';
       }).join('');
     } catch (error) {
-      if (error.message !== 'unauthorized') {
-        usersBody.innerHTML = '<tr><td colspan="6" class="muted">' +
+      if (requestVersion === usersRequestVersion && error.message !== 'unauthorized') {
+        classroomError = 'Не удалось загрузить данные. Нажмите «Обновить»: ' + error.message;
+        usersBody.innerHTML = '<tr><td colspan="7" class="muted">' +
           escapeHtml(error.message) + '</td></tr>';
+      }
+    } finally {
+      if (requestVersion === usersRequestVersion) {
+        usersRefresh.disabled = false;
+        updateClassroomControls();
       }
     }
   }
+
+  newRole.addEventListener('change', updateClassroomControls);
+  usersRefresh.addEventListener('click', function () {
+    loadUsers().then(function () { loadAudit(true); });
+  });
 
   function updateAuditPagination() {
     auditTotalLabel.textContent = auditTotal === null ? 'Всего: —' : 'Всего: ' + auditTotal +
@@ -509,6 +610,9 @@ ADMIN_PAGE = """<!DOCTYPE html>
 
   document.getElementById('create-form').addEventListener('submit', async function (event) {
     event.preventDefault();
+    if (!classroomsReady || creatingUser) return;
+    creatingUser = true;
+    updateClassroomControls();
     try {
       const created = await api('/api/v1/admin/users', {
         method: 'POST',
@@ -517,6 +621,7 @@ ADMIN_PAGE = """<!DOCTYPE html>
           display_name: document.getElementById('new-name').value,
           panel_role: document.getElementById('new-role').value,
           yandex_enabled: document.getElementById('new-yandex').checked,
+          classroom_ids: newRole.value === 'admin' ? [] : selectedClassrooms(newClassroomOptions),
         },
       });
       renderNotice(
@@ -525,10 +630,17 @@ ADMIN_PAGE = """<!DOCTYPE html>
         'secret'
       );
       event.target.reset();
-      loadUsers().then(function () { loadAudit(true); });
+      newClassroomOptions.querySelectorAll('input[name="classroom_ids"]').forEach(function (input) {
+        input.checked = false;
+      });
+      await loadUsers();
+      loadAudit(true);
     } catch (error) {
       renderNotice(escapeHtml(error.message), 'error');
       if (error.message !== 'unauthorized') loadAudit(true);
+    } finally {
+      creatingUser = false;
+      updateClassroomControls();
     }
   });
 
@@ -539,8 +651,23 @@ ADMIN_PAGE = """<!DOCTYPE html>
     const id = row.dataset.id;
     const email = row.dataset.email;
     const action = button.dataset.action;
+    if (action === 'classrooms-cancel') {
+      const saved = JSON.parse(row.dataset.classroomIds);
+      row.querySelectorAll('input[name="classroom_ids"]').forEach(function (input) {
+        input.checked = saved.includes(input.value);
+      });
+      row.querySelector('.classroom-editor').open = false;
+      return;
+    }
+    if (action === 'classrooms' && !classroomsReady) return;
+    button.disabled = true;
     try {
-      if (action === 'password') {
+      if (action === 'classrooms') {
+        const ids = selectedClassrooms(row);
+        await api('/api/v1/admin/users/' + id, { method: 'PATCH', body: { classroom_ids: ids } });
+        renderNotice('Доступы для <b>' + escapeHtml(email) + '</b> сохранены: ' +
+          escapeHtml(classroomSummary(ids)) + '. Изменения действуют сразу.');
+      } else if (action === 'password') {
         if (!window.confirm('Сбросить пароль для ' + email + '? Активные сессии будут закрыты.')) return;
         const result = await api('/api/v1/admin/users/' + id + '/password', { method: 'POST' });
         renderNotice(
@@ -566,12 +693,15 @@ ADMIN_PAGE = """<!DOCTYPE html>
         await api('/api/v1/admin/users/' + id, { method: 'DELETE' });
         renderNotice('Запись <b>' + escapeHtml(email) + '</b> удалена.');
       }
-      loadUsers().then(function () { loadAudit(true); });
+      await loadUsers();
+      loadAudit(true);
     } catch (error) {
       if (error.message !== 'unauthorized') {
         renderNotice(escapeHtml(error.message), 'error');
         loadAudit(true);
       }
+    } finally {
+      button.disabled = false;
     }
   });
 

@@ -17,7 +17,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-from app.deps import engine
+from app.deps import classrooms
+from app.classroom_core.catalog import DEFAULT_CLASSROOM_ID
 from app.device_adapter.dto import CapabilitySpec, DeviceDescriptor, DeviceState
 from app.mode_engine.catalog import MODES, get_mode
 from app.mode_engine.exceptions import EngineError, ModeNotFoundError
@@ -50,19 +51,19 @@ _DESCRIPTORS: dict[str, DeviceDescriptor] = {
     for mode in MODES
 }
 
-_active_mode_id: str | None = None
-_active_mode_updated_at = datetime.now(timezone.utc)
+_active_modes: dict[str, tuple[str | None, datetime]] = {}
 
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def reset() -> None:
+def reset(classroom_id: str | None = None) -> None:
     """Вернуть переключатели в исходное состояние (тесты, рестарт процесса)."""
-    global _active_mode_id, _active_mode_updated_at
-    _active_mode_id = None
-    _active_mode_updated_at = _now()
+    if classroom_id is None:
+        _active_modes.clear()
+    else:
+        _active_modes.pop(classroom_id, None)
 
 
 reset()
@@ -89,36 +90,35 @@ def mode_id_of(device_id: str) -> str | None:
     return device_id[len(_ID_PREFIX):]
 
 
-def read_state(device_id: str) -> DeviceState:
+def read_state(device_id: str, classroom_id: str = DEFAULT_CLASSROOM_ID) -> DeviceState:
     mode_id = mode_id_of(device_id)
     if mode_id is None:
         raise KeyError(device_id)
+    active_mode, updated_at = _active_modes.setdefault(classroom_id, (None, _now()))
     return DeviceState(
         device_id=device_id,
-        state={"on": mode_id == _active_mode_id},
-        updated_at=_active_mode_updated_at,
+        state={"on": mode_id == active_mode},
+        updated_at=updated_at,
         source="voice",
     )
 
 
-def set_active(mode_id: str | None) -> None:
+def set_active(mode_id: str | None, classroom_id: str = DEFAULT_CLASSROOM_ID) -> None:
     """Установить единственный активный режим; None — выключить все."""
-    global _active_mode_id, _active_mode_updated_at
     if mode_id is not None and get_mode(mode_id) is None:
         raise KeyError(mode_id)
-    if mode_id != _active_mode_id:
-        _active_mode_updated_at = _now()
-    _active_mode_id = mode_id
+    old_mode, updated_at = _active_modes.get(classroom_id, (None, _now()))
+    _active_modes[classroom_id] = (mode_id, _now() if mode_id != old_mode else updated_at)
 
 
-def deactivate(device_id: str) -> DeviceState:
+def deactivate(device_id: str, classroom_id: str = DEFAULT_CLASSROOM_ID) -> DeviceState:
     """Выключить режим только если именно он активен; старый off не сбивает новый."""
     mode_id = mode_id_of(device_id)
     if mode_id is None:
         raise KeyError(device_id)
-    if _active_mode_id == mode_id:
-        set_active(None)
-    return read_state(device_id)
+    if read_state(device_id, classroom_id).state["on"]:
+        set_active(None, classroom_id)
+    return read_state(device_id, classroom_id)
 
 
 async def launch(
@@ -134,6 +134,7 @@ async def launch(
     if get_mode(mode_id) is None:
         raise ModeNotFoundError(mode_id)
 
+    engine = classrooms[classroom_id].engine
     last_stale: EngineError | None = None
     for _ in range(2):  # состояние могло измениться между preview и run
         preview = await engine.preview(mode_id, classroom_id)
@@ -150,7 +151,7 @@ async def launch(
                 ),
                 background=True,
             )
-            set_active(mode_id)
+            set_active(mode_id, classroom_id)
             return run
         except EngineError as exc:
             if exc.code != "preview_stale":

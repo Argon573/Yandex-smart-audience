@@ -439,10 +439,10 @@ class InMemoryAdapter:
         self.preview_revision += 1
         return True
 
-    def list_faults(self) -> list[Fault]:
-        """Активные неистёкшие faults (expired снимаются лениво)."""
+    def list_faults(self, *, include_inactive: bool = False) -> list[Fault]:
+        """Активные faults; история нужна для проверки владельца legacy DELETE."""
         self._expire_faults()
-        return [f for f in self._faults.values() if f.active]
+        return [f for f in self._faults.values() if include_inactive or f.active]
 
     def clear_faults(self) -> int:
         """Снять все активные faults. Возвращает число снятых."""
