@@ -1,4 +1,4 @@
-"""Backend-страница админки: управление учётными записями без фронтенда.
+"""Backend-страница админки: учётные записи и журнал аудита без фронтенда.
 
 Статический HTML + fetch к защищённым /api/v1/admin/*: без валидного токена
 роль admin данные недоступны, поэтому страница без входа ничего не показывает.
@@ -26,7 +26,7 @@ ADMIN_PAGE = """<!DOCTYPE html>
   .card { border: 1px solid rgba(128,128,128,.35); border-radius: 10px; padding: 16px; max-width: 980px; }
   form.login { max-width: 340px; display: grid; gap: 10px; }
   label { display: grid; gap: 4px; font-size: 13px; }
-  input[type=text], input[type=email], input[type=password], select {
+  input[type=text], input[type=email], input[type=password], input[type=datetime-local], select {
     padding: 8px 10px; border: 1px solid rgba(128,128,128,.5); border-radius: 6px; font-size: 14px;
     background: transparent; color: inherit;
   }
@@ -43,6 +43,7 @@ ADMIN_PAGE = """<!DOCTYPE html>
            border: 1px solid rgba(128,128,128,.5); }
   .badge.on { border-color: #2e8b57; color: #2e8b57; }
   .badge.off { opacity: .6; }
+  .badge.failure { border-color: #c0392b; color: #c0392b; }
   .notice { border-radius: 8px; padding: 12px 14px; margin: 12px 0; font-size: 14px;
             border: 1px solid rgba(128,128,128,.4); }
   .notice.secret { border-color: #2e8b57; }
@@ -51,8 +52,34 @@ ADMIN_PAGE = """<!DOCTYPE html>
   .create-grid { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
   .create-grid label { min-width: 180px; }
   .checkbox { display: flex; align-items: center; gap: 6px; font-size: 14px; }
+  .classroom-fieldset { border: 1px solid rgba(128,128,128,.35); border-radius: 6px; padding: 10px; margin: 0; min-width: 0; }
+  .create-grid > .classroom-fieldset { flex-basis: 100%; }
+  .classroom-options { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+  .classroom-options label { min-width: 0; }
+  .classroom-hint { margin-top: 6px; }
+  .classroom-editor { min-width: 180px; }
+  .classroom-editor summary { cursor: pointer; }
+  .classroom-editor summary .muted { display: block; }
+  .classroom-editor .classroom-fieldset { margin: 8px 0; }
+  .users-scroll { overflow-x: auto; }
+  .users-table { min-width: 900px; }
   .hidden { display: none; }
   header.bar { display: flex; justify-content: space-between; align-items: center; max-width: 980px; }
+  button:disabled { cursor: default; opacity: .5; }
+  .audit-heading, .audit-pagination { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+  .audit-heading h2 { margin: 0; }
+  .audit-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin: 12px 0; }
+  .audit-filters input, .audit-filters select { min-width: 0; }
+  .audit-filter-actions { display: flex; gap: 8px; align-items: end; }
+  .audit-scroll { overflow-x: auto; }
+  .audit-table { min-width: 1000px; font-size: 12px; }
+  .audit-table td { overflow-wrap: anywhere; }
+  .audit-table .muted { font-size: 12px; }
+  .audit-table time { white-space: nowrap; }
+  .audit-table td:nth-child(3) code { white-space: nowrap; }
+  .audit-table summary { cursor: pointer; }
+  .audit-table pre { max-width: 420px; max-height: 280px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0 0; font-size: 12px; }
+  .audit-pagination { margin-top: 12px; }
 </style>
 </head>
 <body>
@@ -89,26 +116,88 @@ ADMIN_PAGE = """<!DOCTYPE html>
         </select>
       </label>
       <label class="checkbox"><input type="checkbox" id="new-yandex"> Доступ к Алисе (OAuth)</label>
-      <button type="submit">Создать</button>
+      <fieldset id="new-classrooms" class="classroom-fieldset" disabled aria-describedby="new-classroom-hint">
+        <legend>Доступ к аудиториям</legend>
+        <div id="new-classroom-options" class="classroom-options"></div>
+      </fieldset>
+      <div id="new-classroom-hint" class="muted" role="status">Загрузка аудиторий…</div>
+      <button id="create-user" type="submit" disabled>Создать</button>
     </form>
     <div class="muted" style="margin-top:8px">
       Временный пароль показывается один раз при создании. Публичной регистрации нет.
     </div>
   </div>
 
-  <h2>Учётные записи</h2>
-  <div class="card" style="padding:0">
-    <table>
+  <h2>Учётные записи <button id="users-refresh" class="small" type="button">Обновить</button></h2>
+  <div class="card users-scroll" style="padding:0">
+    <table class="users-table">
       <thead>
         <tr>
-          <th>Email</th><th>Имя</th><th>Роль</th><th>Алиса</th><th>Статус</th><th>Действия</th>
+          <th>Email</th><th>Имя</th><th>Роль</th><th>Аудитории</th><th>Алиса</th><th>Статус</th><th>Действия</th>
         </tr>
       </thead>
       <tbody id="users-body">
-        <tr><td colspan="6" class="muted">Загрузка…</td></tr>
+        <tr><td colspan="7" class="muted">Загрузка…</td></tr>
       </tbody>
     </table>
   </div>
+
+  <section id="audit-view" class="card hidden" style="margin-top:24px" aria-labelledby="audit-heading">
+    <div class="audit-heading">
+      <h2 id="audit-heading">Журнал аудита</h2>
+      <button id="audit-refresh" type="button">Обновить</button>
+    </div>
+    <p class="muted">Входы, создание учётных записей и другие действия. Время и даты фильтров — в вашем часовом поясе. «Обновить» загружает новые события с первой страницы.</p>
+    <form id="audit-filters" class="audit-filters">
+      <label>Кто (точный ID или email)
+        <input id="audit-actor" type="text" placeholder="admin@example.com">
+      </label>
+      <label>Действие (точное имя)
+        <input id="audit-action" type="text" list="audit-actions" placeholder="user.created">
+      </label>
+      <label>Объект (точный ID)
+        <input id="audit-target" type="text" placeholder="ID объекта">
+      </label>
+      <label>Результат
+        <select id="audit-outcome">
+          <option value="">Все</option>
+          <option value="success">Успех</option>
+          <option value="failure">Ошибка</option>
+        </select>
+      </label>
+      <label>С <input id="audit-since" type="datetime-local" step="1"></label>
+      <label>По <input id="audit-until" type="datetime-local" step="1"></label>
+      <div class="audit-filter-actions">
+        <button type="submit">Найти</button>
+        <button id="audit-clear" type="button">Сбросить</button>
+      </div>
+    </form>
+    <datalist id="audit-actions">
+      <option value="user.created"></option><option value="user.updated"></option>
+      <option value="user.deleted"></option><option value="user.password_reset"></option>
+      <option value="auth.login"></option><option value="auth.logout"></option>
+      <option value="auth.refresh"></option><option value="device.command"></option>
+      <option value="mode.preview"></option><option value="run.created"></option>
+      <option value="run.finished"></option><option value="run.step"></option>
+      <option value="http.request"></option>
+    </datalist>
+    <div id="audit-status" class="muted" role="status" aria-live="polite"></div>
+    <div class="audit-scroll">
+      <table id="audit-table" class="audit-table" aria-label="События журнала аудита" aria-busy="false">
+        <thead>
+          <tr><th>Время</th><th>Кто</th><th>Действие</th><th>Объект</th><th>Результат</th><th>Запрос</th><th>Подробности</th></tr>
+        </thead>
+        <tbody id="audit-body"></tbody>
+      </table>
+    </div>
+    <div class="audit-pagination">
+      <span id="audit-total" class="muted">Всего: —</span>
+      <div class="row-actions">
+        <button id="audit-previous" type="button" disabled>Назад</button>
+        <button id="audit-next" type="button" disabled>Далее</button>
+      </div>
+    </div>
+  </section>
 </section>
 
 <script>
@@ -120,6 +209,33 @@ ADMIN_PAGE = """<!DOCTYPE html>
   const logoutButton = document.getElementById('logout');
   const notice = document.getElementById('notice');
   const usersBody = document.getElementById('users-body');
+  const usersRefresh = document.getElementById('users-refresh');
+  const newRole = document.getElementById('new-role');
+  const newClassrooms = document.getElementById('new-classrooms');
+  const newClassroomOptions = document.getElementById('new-classroom-options');
+  const newClassroomHint = document.getElementById('new-classroom-hint');
+  const createButton = document.getElementById('create-user');
+  let classroomCatalog = [];
+  let classroomsReady = false;
+  let classroomError = '';
+  let creatingUser = false;
+  let usersRequestVersion = 0;
+  const auditView = document.getElementById('audit-view');
+  const auditForm = document.getElementById('audit-filters');
+  const auditBody = document.getElementById('audit-body');
+  const auditTable = document.getElementById('audit-table');
+  const auditStatus = document.getElementById('audit-status');
+  const auditTotalLabel = document.getElementById('audit-total');
+  const auditRefresh = document.getElementById('audit-refresh');
+  const auditPrevious = document.getElementById('audit-previous');
+  const auditNext = document.getElementById('audit-next');
+  const AUDIT_LIMIT = 50;
+  let auditFilters = {};
+  let auditSnapshotUntil = null;
+  let auditOffset = 0;
+  let auditTotal = null;
+  let auditLoading = false;
+  let auditRequestVersion = 0;
 
   function token() { return sessionStorage.getItem(ACCESS_KEY); }
 
@@ -129,6 +245,14 @@ ADMIN_PAGE = """<!DOCTYPE html>
     panelView.classList.add('hidden');
     loginView.classList.remove('hidden');
     logoutButton.classList.add('hidden');
+    usersRequestVersion += 1;
+    classroomsReady = false;
+    classroomCatalog = [];
+    classroomError = '';
+    usersBody.innerHTML = '';
+    newClassroomOptions.innerHTML = '';
+    updateClassroomControls();
+    clearAudit();
     if (message) renderNotice(message, 'error');
   }
 
@@ -136,7 +260,8 @@ ADMIN_PAGE = """<!DOCTYPE html>
     loginView.classList.add('hidden');
     panelView.classList.remove('hidden');
     logoutButton.classList.remove('hidden');
-    loadUsers();
+    auditView.classList.remove('hidden');
+    loadUsers().then(function () { loadAudit(true); });
   }
 
   function renderNotice(html, kind) {
@@ -152,6 +277,50 @@ ADMIN_PAGE = """<!DOCTYPE html>
     return String(value).replace(/[&<>"']/g, function (ch) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
     });
+  }
+
+  function selectedClassrooms(container) {
+    return Array.from(container.querySelectorAll('input[name="classroom_ids"]:checked'), function (input) {
+      return input.value;
+    });
+  }
+
+  function classroomChoices(selected) {
+    if (!classroomCatalog.length) return '<span class="muted">Аудитории не найдены.</span>';
+    return classroomCatalog.map(function (room) {
+      return '<label class="checkbox"><input type="checkbox" name="classroom_ids" value="' +
+        escapeHtml(room.id) + '"' + (selected.includes(room.id) ? ' checked' : '') + '> ' +
+        escapeHtml(room.name) + '</label>';
+    }).join('');
+  }
+
+  function classroomSummary(ids) {
+    return ids.map(function (id) {
+      const room = classroomCatalog.find(function (item) { return item.id === id; });
+      return room ? room.name : id;
+    }).join(', ') || 'Нет доступа';
+  }
+
+  function updateClassroomControls() {
+    const isAdmin = newRole.value === 'admin';
+    newClassrooms.disabled = !classroomsReady || isAdmin || creatingUser;
+    createButton.disabled = !classroomsReady || creatingUser;
+    newClassroomHint.textContent = classroomError || (!classroomsReady ? 'Загрузка аудиторий…' :
+      isAdmin ? 'Роль admin даёт доступ ко всем существующим аудиториям.' :
+      'Выберите разрешённые аудитории. Без выбора у аккаунта не будет доступа к аудиториям.');
+  }
+
+  function classroomEditor(user) {
+    if (user.panel_role === 'admin') {
+      return '<span>Все аудитории</span><div class="muted">Доступ по роли admin</div>';
+    }
+    return '<details class="classroom-editor"><summary>' + escapeHtml(classroomSummary(user.classroom_ids || [])) +
+      '<span class="muted">Изменить доступы</span></summary>' +
+      '<fieldset class="classroom-fieldset"><legend>Доступ к аудиториям</legend>' +
+      '<div class="classroom-options">' + classroomChoices(user.classroom_ids || []) + '</div></fieldset>' +
+      '<div class="row-actions"><button class="small" data-action="classrooms" type="button">Сохранить доступы</button>' +
+      '<button class="small" data-action="classrooms-cancel" type="button">Отмена</button></div>' +
+      '<div class="muted classroom-hint">Без выбора — нет доступа к аудиториям.</div></details>';
   }
 
   async function refreshSession() {
@@ -199,10 +368,20 @@ ADMIN_PAGE = """<!DOCTYPE html>
   }
 
   async function loadUsers() {
+    const requestVersion = ++usersRequestVersion;
+    classroomsReady = false;
+    classroomError = '';
+    usersRefresh.disabled = true;
+    updateClassroomControls();
     try {
+      const rooms = await api('/api/v1/classrooms?limit=200');
       const data = await api('/api/v1/admin/users?limit=200');
+      if (requestVersion !== usersRequestVersion || !token()) return;
+      classroomCatalog = rooms.items;
+      newClassroomOptions.innerHTML = classroomChoices(selectedClassrooms(newClassroomOptions));
+      classroomsReady = true;
       if (!data.items.length) {
-        usersBody.innerHTML = '<tr><td colspan="6" class="muted">Учётных записей пока нет.</td></tr>';
+        usersBody.innerHTML = '<tr><td colspan="7" class="muted">Учётных записей пока нет.</td></tr>';
         return;
       }
       usersBody.innerHTML = data.items.map(function (user) {
@@ -212,10 +391,12 @@ ADMIN_PAGE = """<!DOCTYPE html>
         const status = user.active
           ? '<span class="badge on">активен</span>'
           : '<span class="badge off">отключён</span>';
-        return '<tr data-id="' + escapeHtml(user.id) + '" data-email="' + escapeHtml(user.email) + '">' +
+        return '<tr data-id="' + escapeHtml(user.id) + '" data-email="' + escapeHtml(user.email) +
+          '" data-classroom-ids="' + escapeHtml(JSON.stringify(user.classroom_ids || [])) + '">' +
           '<td>' + escapeHtml(user.email) + '</td>' +
           '<td>' + escapeHtml(user.display_name || '—') + '</td>' +
           '<td>' + escapeHtml(user.panel_role) + '</td>' +
+          '<td>' + classroomEditor(user) + '</td>' +
           '<td>' + yandex + '</td>' +
           '<td>' + status + '</td>' +
           '<td><div class="row-actions">' +
@@ -229,12 +410,172 @@ ADMIN_PAGE = """<!DOCTYPE html>
         '</tr>';
       }).join('');
     } catch (error) {
-      if (error.message !== 'unauthorized') {
-        usersBody.innerHTML = '<tr><td colspan="6" class="muted">' +
+      if (requestVersion === usersRequestVersion && error.message !== 'unauthorized') {
+        classroomError = 'Не удалось загрузить данные. Нажмите «Обновить»: ' + error.message;
+        usersBody.innerHTML = '<tr><td colspan="7" class="muted">' +
           escapeHtml(error.message) + '</td></tr>';
+      }
+    } finally {
+      if (requestVersion === usersRequestVersion) {
+        usersRefresh.disabled = false;
+        updateClassroomControls();
       }
     }
   }
+
+  newRole.addEventListener('change', updateClassroomControls);
+  usersRefresh.addEventListener('click', function () {
+    loadUsers().then(function () { loadAudit(true); });
+  });
+
+  function updateAuditPagination() {
+    auditTotalLabel.textContent = auditTotal === null ? 'Всего: —' : 'Всего: ' + auditTotal +
+      (auditTotal ? ' · ' + (auditOffset + 1) + '–' + Math.min(auditOffset + AUDIT_LIMIT, auditTotal) : '');
+    auditPrevious.disabled = auditLoading || auditOffset === 0;
+    auditNext.disabled = auditLoading || auditTotal === null || auditOffset + AUDIT_LIMIT >= auditTotal;
+    auditRefresh.disabled = auditLoading;
+    auditTable.setAttribute('aria-busy', auditLoading ? 'true' : 'false');
+  }
+
+  function clearAudit() {
+    auditRequestVersion += 1;
+    auditView.classList.add('hidden');
+    auditBody.innerHTML = '';
+    auditStatus.textContent = '';
+    auditStatus.className = 'muted';
+    auditForm.reset();
+    auditFilters = {};
+    auditSnapshotUntil = null;
+    auditOffset = 0;
+    auditTotal = null;
+    auditLoading = false;
+    updateAuditPagination();
+  }
+
+  function renderAuditRows(items) {
+    if (!items.length) {
+      auditBody.innerHTML = '<tr><td colspan="7" class="muted">События по выбранным фильтрам не найдены.</td></tr>';
+      return;
+    }
+    auditBody.innerHTML = items.map(function (item) {
+      const actorTypes = { panel: 'Панель', yandex: 'Яндекс', anonymous: 'Аноним', system: 'Система' };
+      const actor = item.actor_name || item.actor_id || actorTypes[item.actor_type] || item.actor_type || '—';
+      const actorMeta = [item.actor_type, item.actor_role].filter(Boolean).join(' · ');
+      const occurredAt = new Date(item.occurred_at);
+      const time = Number.isNaN(occurredAt.getTime()) ? escapeHtml(item.occurred_at || '—') :
+        '<time datetime="' + escapeHtml(item.occurred_at) + '" title="' + escapeHtml(item.occurred_at) + '">' +
+        escapeHtml(occurredAt.toLocaleString('ru-RU')) + '</time>';
+      const outcome = item.outcome === 'success' ? '<span class="badge on">Успех</span>' :
+        item.outcome === 'failure' ? '<span class="badge failure">Ошибка</span>' : escapeHtml(item.outcome || '—');
+      const request = [item.http_method, item.path].filter(Boolean).join(' ') || 'Данные запроса';
+      const responseMeta = [
+        item.status_code == null ? null : 'HTTP ' + item.status_code,
+        item.duration_ms == null ? null : item.duration_ms + ' мс',
+      ].filter(Boolean).join(' · ');
+      return '<tr>' +
+        '<td>' + time + '</td>' +
+        '<td>' + escapeHtml(actor) + '<div class="muted">' + escapeHtml(actorMeta) + '</div>' +
+          (item.actor_name && item.actor_id ? '<div class="muted">ID: ' + escapeHtml(item.actor_id) + '</div>' : '') + '</td>' +
+        '<td><code>' + escapeHtml(item.action || '—') + '</code></td>' +
+        '<td>' + escapeHtml(item.target_type || '—') +
+          '<div class="muted">' + escapeHtml(item.target_id == null ? '—' : item.target_id) + '</div></td>' +
+        '<td>' + outcome + '</td>' +
+        '<td><details><summary><code>' + escapeHtml(request) + '</code></summary>' +
+          '<div class="muted">' + escapeHtml(responseMeta) + '</div>' +
+          '<div class="muted">ID запроса: ' + escapeHtml(item.request_id || '—') + '</div>' +
+          '<div class="muted">IP: ' + escapeHtml(item.client_ip || '—') + '</div></details></td>' +
+        '<td><details><summary>Данные</summary>' +
+          '<div class="muted">ID события: ' + escapeHtml(item.id) + '</div>' +
+          '<pre>' + escapeHtml(JSON.stringify(item.details || {}, null, 2)) + '</pre></details></td>' +
+      '</tr>';
+    }).join('');
+  }
+
+  async function loadAudit(resetOffset) {
+    if (!token() || auditView.classList.contains('hidden')) return;
+    if (resetOffset || !auditSnapshotUntil) {
+      auditOffset = 0;
+      const snapshotNow = Date.now();
+      const requestedUntil = auditFilters.until ? Date.parse(auditFilters.until) : snapshotNow;
+      auditSnapshotUntil = new Date(Math.min(requestedUntil, snapshotNow)).toISOString();
+    }
+    const requestVersion = ++auditRequestVersion;
+    auditLoading = true;
+    auditStatus.className = 'muted';
+    auditStatus.textContent = 'Загрузка журнала…';
+    auditBody.innerHTML = '<tr><td colspan="7" class="muted">Загрузка…</td></tr>';
+    updateAuditPagination();
+    const params = new URLSearchParams({ limit: String(AUDIT_LIMIT), offset: String(auditOffset) });
+    Object.keys(auditFilters).forEach(function (key) { params.set(key, auditFilters[key]); });
+    params.set('until', auditSnapshotUntil);
+    try {
+      const data = await api('/api/v1/admin/audit?' + params.toString());
+      if (requestVersion !== auditRequestVersion || !token()) return;
+      auditTotal = data.total;
+      if (auditOffset > 0 && auditOffset >= auditTotal) {
+        auditOffset = Math.max(0, Math.floor((auditTotal - 1) / AUDIT_LIMIT) * AUDIT_LIMIT);
+        loadAudit();
+        return;
+      }
+      renderAuditRows(data.items);
+      auditStatus.textContent = data.items.length ? 'Загружено событий: ' + data.items.length + '.' : 'События не найдены.';
+    } catch (error) {
+      if (requestVersion !== auditRequestVersion || error.message === 'unauthorized') return;
+      auditTotal = null;
+      auditStatus.className = 'notice error';
+      auditStatus.textContent = 'Не удалось загрузить журнал: ' + error.message;
+      auditBody.innerHTML = '<tr><td colspan="7" class="muted">Журнал недоступен. Повторите запрос кнопкой «Обновить».</td></tr>';
+    } finally {
+      if (requestVersion === auditRequestVersion) {
+        auditLoading = false;
+        updateAuditPagination();
+      }
+    }
+  }
+
+  auditForm.addEventListener('submit', function (event) {
+    event.preventDefault();
+    const filters = {};
+    ['actor', 'action', 'target', 'outcome'].forEach(function (key) {
+      const value = document.getElementById('audit-' + key).value.trim();
+      if (value) filters[key] = value;
+    });
+    for (const key of ['since', 'until']) {
+      const value = document.getElementById('audit-' + key).value;
+      if (!value) continue;
+      const date = new Date(value);
+      if (Number.isNaN(date.getTime())) {
+        auditStatus.className = 'notice error';
+        auditStatus.textContent = 'Укажите корректные дату и время.';
+        return;
+      }
+      filters[key] = date.toISOString();
+    }
+    if (filters.since && filters.until && filters.since > filters.until) {
+      auditStatus.className = 'notice error';
+      auditStatus.textContent = 'Дата «С» не должна быть позже даты «По».';
+      return;
+    }
+    auditFilters = filters;
+    loadAudit(true);
+  });
+
+  document.getElementById('audit-clear').addEventListener('click', function () {
+    auditForm.reset();
+    auditFilters = {};
+    loadAudit(true);
+  });
+  auditRefresh.addEventListener('click', function () { loadAudit(true); });
+  auditPrevious.addEventListener('click', function () {
+    if (auditPrevious.disabled) return;
+    auditOffset = Math.max(0, auditOffset - AUDIT_LIMIT);
+    loadAudit();
+  });
+  auditNext.addEventListener('click', function () {
+    if (auditNext.disabled) return;
+    auditOffset += AUDIT_LIMIT;
+    loadAudit();
+  });
 
   document.getElementById('login-form').addEventListener('submit', async function (event) {
     event.preventDefault();
@@ -269,6 +610,9 @@ ADMIN_PAGE = """<!DOCTYPE html>
 
   document.getElementById('create-form').addEventListener('submit', async function (event) {
     event.preventDefault();
+    if (!classroomsReady || creatingUser) return;
+    creatingUser = true;
+    updateClassroomControls();
     try {
       const created = await api('/api/v1/admin/users', {
         method: 'POST',
@@ -277,6 +621,7 @@ ADMIN_PAGE = """<!DOCTYPE html>
           display_name: document.getElementById('new-name').value,
           panel_role: document.getElementById('new-role').value,
           yandex_enabled: document.getElementById('new-yandex').checked,
+          classroom_ids: newRole.value === 'admin' ? [] : selectedClassrooms(newClassroomOptions),
         },
       });
       renderNotice(
@@ -285,9 +630,17 @@ ADMIN_PAGE = """<!DOCTYPE html>
         'secret'
       );
       event.target.reset();
-      loadUsers();
+      newClassroomOptions.querySelectorAll('input[name="classroom_ids"]').forEach(function (input) {
+        input.checked = false;
+      });
+      await loadUsers();
+      loadAudit(true);
     } catch (error) {
       renderNotice(escapeHtml(error.message), 'error');
+      if (error.message !== 'unauthorized') loadAudit(true);
+    } finally {
+      creatingUser = false;
+      updateClassroomControls();
     }
   });
 
@@ -298,8 +651,23 @@ ADMIN_PAGE = """<!DOCTYPE html>
     const id = row.dataset.id;
     const email = row.dataset.email;
     const action = button.dataset.action;
+    if (action === 'classrooms-cancel') {
+      const saved = JSON.parse(row.dataset.classroomIds);
+      row.querySelectorAll('input[name="classroom_ids"]').forEach(function (input) {
+        input.checked = saved.includes(input.value);
+      });
+      row.querySelector('.classroom-editor').open = false;
+      return;
+    }
+    if (action === 'classrooms' && !classroomsReady) return;
+    button.disabled = true;
     try {
-      if (action === 'password') {
+      if (action === 'classrooms') {
+        const ids = selectedClassrooms(row);
+        await api('/api/v1/admin/users/' + id, { method: 'PATCH', body: { classroom_ids: ids } });
+        renderNotice('Доступы для <b>' + escapeHtml(email) + '</b> сохранены: ' +
+          escapeHtml(classroomSummary(ids)) + '. Изменения действуют сразу.');
+      } else if (action === 'password') {
         if (!window.confirm('Сбросить пароль для ' + email + '? Активные сессии будут закрыты.')) return;
         const result = await api('/api/v1/admin/users/' + id + '/password', { method: 'POST' });
         renderNotice(
@@ -325,13 +693,20 @@ ADMIN_PAGE = """<!DOCTYPE html>
         await api('/api/v1/admin/users/' + id, { method: 'DELETE' });
         renderNotice('Запись <b>' + escapeHtml(email) + '</b> удалена.');
       }
-      loadUsers();
+      await loadUsers();
+      loadAudit(true);
     } catch (error) {
-      if (error.message !== 'unauthorized') renderNotice(escapeHtml(error.message), 'error');
+      if (error.message !== 'unauthorized') {
+        renderNotice(escapeHtml(error.message), 'error');
+        loadAudit(true);
+      }
+    } finally {
+      button.disabled = false;
     }
   });
 
   logoutButton.addEventListener('click', async function () {
+    clearAudit();
     try { await api('/api/v1/auth/logout', { method: 'POST' }); } catch (error) {}
     showLogin('');
   });

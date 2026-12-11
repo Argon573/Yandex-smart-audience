@@ -43,6 +43,7 @@ async def init_db() -> None:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
         await ensure_oauth_state_column(conn)
+        await ensure_classroom_access_columns(conn)
 
 
 async def ensure_oauth_state_column(connection: AsyncConnection) -> None:
@@ -65,3 +66,21 @@ async def ensure_oauth_state_column(connection: AsyncConnection) -> None:
                 "ADD COLUMN state VARCHAR(1024) NOT NULL DEFAULT ''"
             )
         )
+
+
+async def ensure_classroom_access_columns(connection: AsyncConnection) -> None:
+    """Preserve legacy access to room 301, never grant new rooms implicitly."""
+    from app.classroom_core.catalog import DEFAULT_CLASSROOM_ID
+
+    tables = await connection.run_sync(lambda conn: inspect(conn).get_table_names())
+    for table, definition in (
+        ("teacher_accounts", f"JSON NOT NULL DEFAULT '[\"{DEFAULT_CLASSROOM_ID}\"]'"),
+        ("oauth_grants", "JSON"),
+    ):
+        if table not in tables:
+            continue
+        columns = await connection.run_sync(
+            lambda conn: {column["name"] for column in inspect(conn).get_columns(table)}
+        )
+        if "classroom_ids" not in columns:
+            await connection.execute(text(f"ALTER TABLE {table} ADD COLUMN classroom_ids {definition}"))

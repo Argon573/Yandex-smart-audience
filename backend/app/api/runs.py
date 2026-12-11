@@ -5,18 +5,23 @@ import json
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Header, Response
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.errors import ApiError, error_responses, simulate_error
 from app.config import settings
-from app.deps import engine, run_repository
+from app.deps import ClassroomContext, classrooms, run_repository
+from app.security.classroom_access import require_classroom, check_classroom_access, panel_classroom_ids
+from app.security.internal_auth import InternalUser, get_current_internal_user
+from app.storage.db import SessionLocal, get_session
+from sqlalchemy.ext.asyncio import AsyncSession
 from app.device_adapter.in_memory import seed_descriptors, seed_states
 from app.mode_engine.catalog import get_mode
 from app.mode_engine.engine import compute_preview_hash
 from app.mode_engine.exceptions import EngineError, ModeNotFoundError
 from app.mode_engine.models import Counters, Run, RunStep
+from app.observability.audit import audit_request, request_actor
 from app.provider import virtual_modes
 from app.security.internal_auth import require_internal_user
 
@@ -57,6 +62,14 @@ class RunCreate(BaseModel):
     ack_warnings: list[str] = Field(
         default_factory=list,
         description="Коды предупреждений, подтверждённые оператором (например presence_absent).",
+    )
+
+
+async def _audit_run_request(request: Request, classroomId: str, body: RunCreate) -> None:
+    audit_request(
+        request, action="run.requested", target_type="mode", target_id=body.mode_id,
+        classroom_id=classroomId, mode_id=body.mode_id,
+        acknowledged_warning_count=len(body.ack_warnings),
     )
 
 
@@ -112,6 +125,7 @@ class RunPayload(BaseModel):
 
 class RunListItem(BaseModel):
     id: str
+    classroom_id: str
     mode_id: str
     mode_title: str
     status: Literal["running", "applied", "failed"]
@@ -278,6 +292,7 @@ async def create_run(
     classroomId: str,
     body: RunCreate,
     response: Response,
+    request: Request,
     idempotency_key: str | None = Header(
         default=None,
         alias="Idempotency-Key",
@@ -286,7 +301,9 @@ async def create_run(
             "с другим телом → 409 idempotency_mismatch."
         ),
     ),
+    _audit: None = Depends(_audit_run_request),
     _simulate: None = Depends(simulate_error),
+    room: ClassroomContext = Depends(require_classroom),
 ) -> dict[str, Any]:
     """Подтверждение запуска (S4→S5).
 
@@ -298,9 +315,9 @@ async def create_run(
     Повтор того же Idempotency-Key → 200 + существующий run.
     Или принудительно: X-Simulate-Error: <code>.
     """
-    requested_by = {"id": "u1", "display_name": "Иванова М.С.", "role": "teacher"}
+    requested_by = request_actor(request)
     try:
-        run, created = await engine.run(
+        run, created = await room.engine.run(
             body.mode_id,
             classroomId,
             preview_hash=body.preview_hash,
@@ -310,39 +327,50 @@ async def create_run(
             background=True,
         )
     except ModeNotFoundError:
+        audit_request(request, outcome="failure", error_code="not_found")
         raise ApiError("not_found", details={"mode_id": body.mode_id}) from None
     except EngineError as exc:
+        audit_request(request, outcome="failure", error_code=exc.code)
         raise ApiError(exc.code, message=exc.message, details=exc.details) from exc
 
     if not created:
         response.status_code = 200  # идемпотентный повтор (Часть 2, §1, §3.3)
     else:
         # Синхронизируем виртуальные переключатели Алисы с любым запуском из панели.
-        virtual_modes.set_active(body.mode_id)
+        virtual_modes.set_active(body.mode_id, classroomId)
+    audit_request(
+        request, target_type="run", target_id=run.id, outcome="success",
+        run_id=run.id, replayed=not created,
+    )
     return _run_payload(run)
+
+
+async def authorized_run(
+    runId: str,
+    user: InternalUser = Depends(get_current_internal_user),
+    session: AsyncSession = Depends(get_session),
+) -> Run:
+    run = await run_repository.get_run(runId)
+    if run is None:
+        for room in classrooms.values():
+            run = room.engine.get_run(runId)
+            if run is not None:
+                break
+    if run is None:
+        raise ApiError("not_found", details={"run_id": runId})
+    await check_classroom_access(run.classroom_id, user, session)
+    return run
 
 
 @router.get(
     "/runs/{runId}",
-    responses={
-        200: {
-            "model": RunPayload,
-            "description": "Итог/прогресс запуска из SQLite.",
-            "content": {"application/json": {"example": _RUN_EXAMPLE}},
-        }
-    },
+    responses={200: {"model": RunPayload, "description": "Итог/прогресс запуска из SQLite."}},
 )
 async def get_run(
-    runId: str,
+    run: Run = Depends(authorized_run),
     _simulate: None = Depends(simulate_error),
 ) -> dict[str, Any]:
     """Опрос прогресса/итога из SQLite (C-02, экран S5). 404, если не найден."""
-    run = await run_repository.get_run(runId)
-    if run is None:
-        # fallback: только что созданный в этом процессе, БД ещё не видна
-        run = engine.get_run(runId)
-    if run is None:
-        raise ApiError("not_found", details={"run_id": runId})
     return _run_payload(run)
 
 
@@ -363,12 +391,7 @@ async def get_run(
         }
     },
 )
-async def get_run_steps(runId: str) -> dict[str, Any]:
-    run = await run_repository.get_run(runId)
-    if run is None:
-        run = engine.get_run(runId)
-    if run is None:
-        raise ApiError("not_found", details={"run_id": runId})
+async def get_run_steps(run: Run = Depends(authorized_run)) -> dict[str, Any]:
     payload = _run_payload(run)
     return {"items": payload["steps"], "total": payload["counters_total"]}
 
@@ -385,6 +408,7 @@ async def get_run_steps(runId: str) -> dict[str, Any]:
                         "items": [
                             {
                                 "id": _RUN_EXAMPLE["id"],
+                                "classroom_id": _RUN_EXAMPLE["classroom_id"],
                                 "mode_id": "hybrid",
                                 "mode_title": "Гибридная презентация",
                                 "status": "applied",
@@ -407,12 +431,18 @@ async def list_runs(
     classroom_id: str | None = None,
     mode_id: str | None = None,
     status: str | None = None,
-    limit: int = 50,
-    offset: int = 0,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    user: InternalUser = Depends(get_current_internal_user),
+    session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
     """Журнал запусков из SQLite с пагинацией и фильтрами."""
+    if classroom_id is not None:
+        await check_classroom_access(classroom_id, user, session)
+    allowed_ids = await panel_classroom_ids(user, session)
     items, total = await run_repository.list_runs(
         classroom_id=classroom_id,
+        classroom_ids=allowed_ids,
         mode_id=mode_id,
         status=status,
         limit=limit,
@@ -422,6 +452,7 @@ async def list_runs(
         "items": [
             {
                 "id": run.id,
+                "classroom_id": run.classroom_id,
                 "mode_id": run.mode_id,
                 "mode_title": (
                     get_mode(run.mode_id).title if get_mode(run.mode_id) else run.mode_id
@@ -453,7 +484,7 @@ async def list_runs(
         }
     },
 )
-async def run_events(runId: str) -> StreamingResponse:
+async def run_events(request: Request, runId: str, authorized: Run = Depends(authorized_run)) -> StreamingResponse:
     """SSE-поток прогресса запуска (text/event-stream).
 
     События: step.updated (шаг), run.finished (итог, закрывает поток),
@@ -462,6 +493,7 @@ async def run_events(runId: str) -> StreamingResponse:
     if not settings.SSE_ENABLED:
         raise ApiError("service_not_ready", "SSE отключён (SSE_ENABLED=false).")
 
+    engine = classrooms[authorized.classroom_id].engine
     queue = engine.subscribe(runId)
     try:
         stored_run = await run_repository.get_run(runId)
@@ -477,7 +509,18 @@ async def run_events(runId: str) -> StreamingResponse:
         raise
 
     async def event_stream():
+        async def still_authorized() -> bool:
+            async with SessionLocal() as session:
+                try:
+                    user = await get_current_internal_user(request, request.headers.get("Authorization"), session)
+                    await check_classroom_access(authorized.classroom_id, user, session)
+                except ApiError:
+                    return False
+            return True
+
         try:
+            if not await still_authorized():
+                return
             # 1) текущее состояние сразу после подписки
             if run.status != "running":
                 yield _sse_event("run.finished", _run_payload(run))
@@ -490,9 +533,13 @@ async def run_events(runId: str) -> StreamingResponse:
                 try:
                     event = await asyncio.wait_for(queue.get(), timeout=15.0)
                 except (asyncio.TimeoutError, TimeoutError):
+                    if not await still_authorized():
+                        return
                     yield ": heartbeat\n\n"
                     continue
 
+                if not await still_authorized():
+                    return
                 event_type = event.get("type")
                 if event_type == "run.finished":
                     # данные уже в model_dump — нормализуем через payload, если можно

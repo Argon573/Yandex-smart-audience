@@ -1,9 +1,10 @@
 """Control Plane (C-01): план аудитории, карточки приборов, modes, preview, команды."""
 
+import math
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
 
 from app.api.errors import (
@@ -12,7 +13,12 @@ from app.api.errors import (
     error_responses,
     simulate_error,
 )
-from app.deps import engine, in_memory_adapter
+from app.deps import ClassroomContext, classrooms
+from app.classroom_core.catalog import DEFAULT_CLASSROOM_ID
+from app.security.classroom_access import require_classroom, panel_classroom_ids
+from app.security.internal_auth import InternalUser, get_current_internal_user
+from app.storage.db import get_session
+from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.mutation_guard import mutation_guard
 from app.device_adapter.contract import ClassroomDeviceAdapter
 from app.device_adapter.dto import AdapterError, DeviceDescriptor, DeviceState
@@ -20,6 +26,7 @@ from app.device_adapter.in_memory import SEED_ZONES, seed_descriptors, seed_stat
 from app.mode_engine.catalog import MODES, get_mode
 from app.mode_engine.exceptions import ModeNotFoundError
 from app.mode_engine.models import PreviewResult
+from app.observability.audit import audit_request
 from app.security.internal_auth import require_internal_user
 
 router = APIRouter(
@@ -145,6 +152,49 @@ class DeviceCommandBody(BaseModel):
     commands: list[CommandItem] = Field(default_factory=list)
 
 
+def _audit_command_value(value: Any) -> Any:
+    if value is None or isinstance(value, (bool, int)):
+        return value
+    if isinstance(value, float) and math.isfinite(value):
+        return value
+    if isinstance(value, str) and value in {
+        "auto", "cool", "heat", "fan_only", "dry", "eco", "high", "low", "medium",
+        "quiet", "turbo", "detected", "not_detected", "opened", "closed",
+    }:
+        return value
+    return {"omitted_type": type(value).__name__}
+
+
+async def _audit_device_command(
+    request: Request, classroomId: str, deviceId: str, body: DeviceCommandBody,
+) -> None:
+    """Capture safe intent before simulated errors and the mutation guard."""
+    commands = [
+        {
+            "type": command.type if command.type in {
+                "devices.capabilities.on_off", "devices.capabilities.range",
+                "devices.capabilities.mode", "devices.capabilities.toggle",
+                "devices.properties.float", "devices.properties.event",
+            } else "unsupported",
+            "instance": command.instance if command.instance in {
+                "on", "brightness", "open", "volume", "mute", "temperature",
+                "thermostat", "thermostat_mode", "fan_speed",
+                "humidity", "illumination", "motion",
+            } else "unsupported",
+            "value": _audit_command_value(command.value),
+        }
+        for command in body.commands
+    ]
+    audit_request(
+        request, action="device.command", target_type="device", target_id=deviceId,
+        classroom_id=classroomId, commands=commands,
+        target={
+            _INSTANCE_TO_STATE_KEY.get(command["instance"], command["instance"]): command["value"]
+            for command in commands
+        },
+    )
+
+
 class DeviceCommandResult(BaseModel):
     """Ответ ручного управления (S2): новое состояние прибора."""
 
@@ -205,7 +255,9 @@ def _device_payload(
     }
 
 
-async def build_room_plan(adapter: ClassroomDeviceAdapter) -> dict[str, Any]:
+async def build_room_plan(
+    adapter: ClassroomDeviceAdapter, classroom_id: str = DEFAULT_CLASSROOM_ID,
+) -> dict[str, Any]:
     """План S1: зоны + приборы; state_version = сумма версий, health с faults."""
     descriptors = await adapter.describe()
     states = await adapter.read()
@@ -222,8 +274,8 @@ async def build_room_plan(adapter: ClassroomDeviceAdapter) -> dict[str, Any]:
 
     updated_ats = [s.updated_at for s in states.values()]
     return {
-        "id": "9f1b6a2e-0000-4000-8000-000000000001",
-        "name": "Аудитория 301",
+        "id": classroom_id,
+        "name": classrooms[classroom_id].name,
         "state_version": sum(s.state_version for s in states.values()),
         "adapter_health": health.status,
         "updated_at": max(updated_ats).isoformat() if updated_ats else None,
@@ -285,9 +337,9 @@ _CLASSROOM_LIST_EXAMPLE = {
 
 
 @router.get("/room", responses={200: _ROOM_200})
-async def get_room() -> dict[str, Any]:
+async def get_room(room: ClassroomContext = Depends(require_classroom)) -> dict[str, Any]:
     """План аудитории для фронта: зоны Z1–Z3 и все приборы D01–D12 (seed)."""
-    return await build_room_plan(in_memory_adapter)
+    return await build_room_plan(room.adapter, room.id)
 
 
 @router.get(
@@ -299,37 +351,48 @@ async def get_room() -> dict[str, Any]:
         }
     },
 )
-async def list_classrooms() -> dict[str, Any]:
-    room = await build_room_plan(in_memory_adapter)
+async def list_classrooms(
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    user: InternalUser = Depends(get_current_internal_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    ids = await panel_classroom_ids(user, session)
+    items = []
+    for classroom_id in ids[offset:offset + limit]:
+        room = classrooms[classroom_id]
+        states = await room.adapter.read()
+        items.append({"id": room.id, "name": room.name, "state_version": sum(s.state_version for s in states.values())})
     return {
-        "items": [{"id": room["id"], "name": room["name"], "state_version": room["state_version"]}],
-        "total": 1,
-        "limit": 50,
-        "offset": 0,
+        "items": items,
+        "total": len(ids),
+        "limit": limit,
+        "offset": offset,
     }
 
 
 @router.get("/classrooms/{classroomId}", responses={200: _ROOM_200})
-async def get_classroom(classroomId: str) -> dict[str, Any]:
-    return await build_room_plan(in_memory_adapter)
+async def get_classroom(classroomId: str, room: ClassroomContext = Depends(require_classroom)) -> dict[str, Any]:
+    return await build_room_plan(room.adapter, room.id)
 
 
 @router.get(
     "/classrooms/{classroomId}/state", responses={200: {"model": ClassroomState}}
 )
 async def get_classroom_state(
-    classroomId: str, since_version: int | None = Query(default=None)
+    classroomId: str, since_version: int | None = Query(default=None),
+    room: ClassroomContext = Depends(require_classroom),
 ) -> dict[str, Any]:
-    room = await build_room_plan(in_memory_adapter)
+    plan = await build_room_plan(room.adapter, room.id)
     devices = [
         {"id": d["id"], "state": d["state"], "source": d["source"], "updated_at": d["updated_at"]}
-        for zone in room["zones"]
+        for zone in plan["zones"]
         for d in zone["devices"]
     ]
     return {
-        "changed": since_version != room["state_version"],
-        "state_version": room["state_version"],
-        "adapter_health": room["adapter_health"],
+        "changed": since_version != plan["state_version"],
+        "state_version": plan["state_version"],
+        "adapter_health": plan["adapter_health"],
         "devices": devices,
     }
 
@@ -338,9 +401,9 @@ async def get_classroom_state(
     "/classrooms/{classroomId}/devices/{deviceId}",
     responses={200: {"model": DeviceDetail}},
 )
-async def get_device(classroomId: str, deviceId: str) -> dict[str, Any]:
-    descriptors = await in_memory_adapter.describe()
-    states = await in_memory_adapter.read()
+async def get_device(classroomId: str, deviceId: str, room: ClassroomContext = Depends(require_classroom)) -> dict[str, Any]:
+    descriptors = await room.adapter.describe()
+    states = await room.adapter.read()
     descriptor = next((d for d in descriptors if d.id == deviceId), None)
     if descriptor is None:
         raise ApiError("not_found", details={"device_id": deviceId})
@@ -370,9 +433,12 @@ async def get_device(classroomId: str, deviceId: str) -> dict[str, Any]:
 async def get_device_history(
     classroomId: str,
     deviceId: str,
-    limit: int = 50,
-    offset: int = 0,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    room: ClassroomContext = Depends(require_classroom),
 ) -> dict[str, Any]:
+    if deviceId not in await room.adapter.read([deviceId]):
+        raise ApiError("not_found", details={"device_id": deviceId})
     return {"items": [], "total": 0, "limit": limit, "offset": offset}
 
 
@@ -394,19 +460,25 @@ async def device_command(
     classroomId: str,
     deviceId: str,
     body: DeviceCommandBody,
+    request: Request,
+    _audit: None = Depends(_audit_device_command),
     _simulate: None = Depends(simulate_error),
     _guard: None = Depends(mutation_guard),
+    room: ClassroomContext = Depends(require_classroom),
 ) -> dict[str, Any]:
     """Ручное управление (S2): execute через адаптер, ошибки → конверт §1.1."""
-    states = await in_memory_adapter.read([deviceId])
+    states = await room.adapter.read([deviceId])
     if deviceId not in states:
+        audit_request(request, outcome="failure", error_code="not_found")
         raise ApiError("not_found", details={"device_id": deviceId})
+    audit_request(request, before=dict(states[deviceId].state))
 
     target: dict[str, Any] = {}
     for command in body.commands:
         key = _INSTANCE_TO_STATE_KEY.get(command.instance, command.instance)
         target[key] = command.value
     if not target:
+        audit_request(request, outcome="failure", error_code="validation_error")
         raise ApiError(
             "validation_error",
             "Пустой список commands.",
@@ -414,7 +486,7 @@ async def device_command(
         )
 
     try:
-        result = await in_memory_adapter.execute(
+        result = await room.adapter.execute(
             deviceId,
             DeviceState(
                 device_id=deviceId,
@@ -424,9 +496,16 @@ async def device_command(
             ),
         )
     except AdapterError as exc:
+        audit_request(
+            request, outcome="failure", error_code=exc.code, after=dict(states[deviceId].state),
+        )
         raise api_error_from_adapter(exc) from exc
 
-    fresh = (await in_memory_adapter.read([deviceId]))[deviceId]
+    fresh = (await room.adapter.read([deviceId]))[deviceId]
+    audit_request(
+        request, outcome="success", after=dict(fresh.state),
+        state_version=fresh.state_version, applied=result.applied,
+    )
     return {
         "device_id": deviceId,
         "state": dict(result.current),
@@ -437,7 +516,7 @@ async def device_command(
 
 
 @router.get("/classrooms/{classroomId}/modes", responses={200: {"model": ModeList}})
-async def list_modes(classroomId: str) -> dict[str, Any]:
+async def list_modes(classroomId: str, room: ClassroomContext = Depends(require_classroom)) -> dict[str, Any]:
     return {
         "items": [
             {
@@ -459,7 +538,7 @@ async def list_modes(classroomId: str) -> dict[str, Any]:
 @router.get(
     "/classrooms/{classroomId}/modes/{modeId}", responses={200: {"model": ModeDetail}}
 )
-async def get_mode_detail(classroomId: str, modeId: str) -> dict[str, Any]:
+async def get_mode_detail(classroomId: str, modeId: str, room: ClassroomContext = Depends(require_classroom)) -> dict[str, Any]:
     mode = get_mode(modeId)
     if mode is None:
         raise ApiError("not_found", details={"mode_id": modeId})
@@ -524,6 +603,13 @@ _PREVIEW_EXAMPLE: dict[str, Any] = {
 }
 
 
+async def _audit_preview(request: Request, classroomId: str, modeId: str) -> None:
+    audit_request(
+        request, action="mode.preview", target_type="mode", target_id=modeId,
+        classroom_id=classroomId,
+    )
+
+
 @router.post(
     "/classrooms/{classroomId}/modes/{modeId}/preview",
     responses={
@@ -542,7 +628,10 @@ _PREVIEW_EXAMPLE: dict[str, Any] = {
 async def preview_mode(
     classroomId: str,
     modeId: str,
+    request: Request,
+    _audit: None = Depends(_audit_preview),
     _simulate: None = Depends(simulate_error),
+    room: ClassroomContext = Depends(require_classroom),
 ) -> dict[str, Any]:
     """Preview (S4): реальный diff + предусловия, без команд адаптеру.
 
@@ -551,7 +640,14 @@ async def preview_mode(
     warnings: presence_absent (lecture), motion_not_quiet (finish), device_unreachable.
     """
     try:
-        preview = await engine.preview(modeId, classroomId)
+        preview = await room.engine.preview(modeId, classroomId)
     except ModeNotFoundError:
+        audit_request(request, outcome="failure", error_code="not_found")
         raise ApiError("not_found", details={"mode_id": modeId}) from None
+    audit_request(
+        request, outcome="success" if preview.can_apply else "failure",
+        can_apply=preview.can_apply, blocking_reasons=list(preview.blocking_reasons),
+        warning_codes=[warning.code for warning in preview.warnings],
+        step_count=len(preview.steps), state_version=preview.state_version,
+    )
     return preview.model_dump(mode="json")

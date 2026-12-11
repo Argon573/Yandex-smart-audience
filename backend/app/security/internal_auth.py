@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable
 from uuid import uuid4
 
-from fastapi import Depends, Header
+from fastapi import Depends, Header, Request
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,6 +15,7 @@ from app.api.errors import ApiError
 from app.config import settings
 from app.storage.db import get_session
 from app.storage.models import OAuthGrantORM, TeacherAccountORM
+from app.observability.audit import audit_request, commit_with_audit, set_actor
 from app.api.oauth import _as_utc, _hash
 
 INTERNAL_CLIENT_ID = "smart-classroom-internal"
@@ -53,6 +54,7 @@ async def issue_internal_tokens(
     *,
     family_id: str | None = None,
     display_name: str | None = None,
+    request: Request | None = None,
 ) -> dict[str, object]:
     now = datetime.now(timezone.utc)
     family_id = family_id or str(uuid4())
@@ -90,7 +92,11 @@ async def issue_internal_tokens(
             ),
         ]
     )
-    await session.commit()
+    if request is not None:
+        audit_request(request, target_type="user", target_id=email, session_id=family_id)
+        await commit_with_audit(session, request)
+    else:
+        await session.commit()
     return {
         "access_token": access_token,
         "refresh_token": refresh_token,
@@ -127,6 +133,7 @@ def _internal_user(
 
 
 async def get_current_internal_user(
+    request: Request,
     authorization: str | None = Header(default=None, alias="Authorization"),
     session: AsyncSession = Depends(get_session),
 ) -> InternalUser:
@@ -149,7 +156,11 @@ async def get_current_internal_user(
     )
     if account is not None and not account.active:
         raise ApiError("unauthorized", "Учётная запись отключена. Обратитесь к администратору.")
-    return _internal_user(grant, account)
+    user = _internal_user(grant, account)
+    set_actor(request, actor_type="panel", actor_id=user.id,
+              actor_name=user.display_name, actor_role=user.role)
+    audit_request(request, session_id=user.family_id)
+    return user
 
 
 async def require_internal_user(
@@ -170,7 +181,7 @@ def require_roles(*roles: str) -> Callable[..., object]:
 
 
 async def rotate_internal_refresh_token(
-    session: AsyncSession, raw_token: str
+    session: AsyncSession, raw_token: str, *, request: Request | None = None,
 ) -> dict[str, object]:
     if not raw_token or len(raw_token) > 2048:
         raise ApiError("unauthorized", "Refresh-токен недействителен.")
@@ -206,29 +217,40 @@ async def rotate_internal_refresh_token(
                 .where(OAuthGrantORM.family_id == grant.family_id)
                 .values(revoked=True)
             )
-            await session.commit()
+            if request is not None:
+                audit_request(request, target_type="user", target_id=grant.user_id,
+                              outcome="failure", error_code="unauthorized", reason="refresh_replayed",
+                              session_id=grant.family_id, sessions_revoked=True)
+                await commit_with_audit(session, request, status_code=401)
+            else:
+                await session.commit()
         raise ApiError("unauthorized", "Refresh-токен недействителен или уже использован.")
 
-    result = await issue_internal_tokens(
+    if request is not None:
+        set_actor(request, actor_type="panel", actor_id=grant.user_id,
+                  actor_role=grant.scope.removeprefix(INTERNAL_SCOPE_PREFIX))
+    return await issue_internal_tokens(
         session,
         grant.user_id,
         grant.scope.removeprefix(INTERNAL_SCOPE_PREFIX),
         family_id=grant.family_id,
+        request=request,
     )
-    await session.commit()
-    return result
 
 
-async def revoke_internal_family(session: AsyncSession, family_id: str) -> None:
+async def revoke_internal_family(session: AsyncSession, family_id: str, *, request: Request | None = None) -> None:
     await session.execute(
         update(OAuthGrantORM)
         .where(OAuthGrantORM.family_id == family_id)
         .values(revoked=True)
     )
-    await session.commit()
+    if request is not None:
+        await commit_with_audit(session, request, status_code=204)
+    else:
+        await session.commit()
 
 
-async def revoke_panel_sessions(session: AsyncSession, email: str) -> None:
+async def revoke_panel_sessions(session: AsyncSession, email: str, *, commit: bool = True) -> None:
     """Закрыть все активные сессии панели для учётной записи (удаление/отключение)."""
     await session.execute(
         update(OAuthGrantORM)
@@ -239,4 +261,5 @@ async def revoke_panel_sessions(session: AsyncSession, email: str) -> None:
         )
         .values(revoked=True)
     )
-    await session.commit()
+    if commit:
+        await session.commit()

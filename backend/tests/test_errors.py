@@ -1,5 +1,8 @@
 from fastapi.testclient import TestClient
 
+from app.classroom_core.catalog import DEFAULT_CLASSROOM_ID
+from tests.conftest import wait_for_run
+
 
 def _assert_envelope(response, code: str, status: int) -> dict:
     assert response.status_code == status, response.text
@@ -12,12 +15,12 @@ def _assert_envelope(response, code: str, status: int) -> dict:
 
 
 def _preview(client: TestClient, mode: str) -> dict:
-    return client.post(f"/api/v1/classrooms/9f1b/modes/{mode}/preview").json()
+    return client.post(f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/modes/{mode}/preview").json()
 
 
 def test_run_stale_hash_returns_409(client: TestClient) -> None:
     response = client.post(
-        "/api/v1/classrooms/9f1b/runs",
+        f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/runs",
         json={"mode_id": "hybrid", "preview_hash": "deadbeef", "ack_warnings": []},
     )
     error = _assert_envelope(response, "preview_stale", 409)
@@ -31,7 +34,7 @@ def test_run_unacked_warnings_returns_422(client: TestClient) -> None:
     preview = _preview(client, "lecture")
     assert any(w["code"] == "presence_absent" for w in preview["warnings"])
     response = client.post(
-        "/api/v1/classrooms/9f1b/runs",
+        f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/runs",
         json={"mode_id": "lecture", "preview_hash": preview["preview_hash"], "ack_warnings": []},
     )
     error = _assert_envelope(response, "warnings_unacked", 422)
@@ -41,7 +44,7 @@ def test_run_unacked_warnings_returns_422(client: TestClient) -> None:
 def test_run_precondition_failed_read_check(client: TestClient) -> None:
     """hybrid: D02 недоступен → can_apply=false → 422 precondition_failed."""
     fault = client.post(
-        "/api/v1/operator/classrooms/9f1b/simulator/faults",
+        f"/api/v1/operator/classrooms/{DEFAULT_CLASSROOM_ID}/simulator/faults",
         json={"device_id": "D02", "kind": "unavailable"},
     )
     assert fault.status_code == 201
@@ -51,7 +54,7 @@ def test_run_precondition_failed_read_check(client: TestClient) -> None:
     assert "read_check_failed" in preview["blocking_reasons"]
 
     response = client.post(
-        "/api/v1/classrooms/9f1b/runs",
+        f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/runs",
         json={
             "mode_id": "hybrid",
             "preview_hash": preview["preview_hash"],
@@ -66,7 +69,7 @@ def test_idempotency_mismatch_returns_409(client: TestClient) -> None:
     key = "aaaaaaaa-4c11-4e0a-9a77-0b93d0c2a1f0"
     p1 = _preview(client, "arrival")
     first = client.post(
-        "/api/v1/classrooms/9f1b/runs",
+        f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/runs",
         headers={"Idempotency-Key": key},
         json={"mode_id": "arrival", "preview_hash": p1["preview_hash"], "ack_warnings": []},
     )
@@ -74,7 +77,7 @@ def test_idempotency_mismatch_returns_409(client: TestClient) -> None:
 
     p2 = _preview(client, "break")
     second = client.post(
-        "/api/v1/classrooms/9f1b/runs",
+        f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/runs",
         headers={"Idempotency-Key": key},
         json={"mode_id": "break", "preview_hash": p2["preview_hash"], "ack_warnings": []},
     )
@@ -83,7 +86,7 @@ def test_idempotency_mismatch_returns_409(client: TestClient) -> None:
 
 def test_unknown_mode_on_run_returns_404(client: TestClient) -> None:
     response = client.post(
-        "/api/v1/classrooms/9f1b/runs",
+        f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/runs",
         json={"mode_id": "party", "preview_hash": "x", "ack_warnings": []},
     )
     _assert_envelope(response, "not_found", 404)
@@ -91,7 +94,7 @@ def test_unknown_mode_on_run_returns_404(client: TestClient) -> None:
 
 def test_simulate_error_header_on_preview(client: TestClient) -> None:
     response = client.post(
-        "/api/v1/classrooms/9f1b/modes/hybrid/preview",
+        f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/modes/hybrid/preview",
         headers={"X-Simulate-Error": "adapter_unreachable"},
     )
     _assert_envelope(response, "adapter_unreachable", 502)
@@ -99,7 +102,7 @@ def test_simulate_error_header_on_preview(client: TestClient) -> None:
 
 def test_simulate_error_header_on_run(client: TestClient) -> None:
     response = client.post(
-        "/api/v1/classrooms/9f1b/runs",
+        f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/runs",
         headers={"X-Simulate-Error": "run_in_progress"},
         json={"mode_id": "hybrid", "preview_hash": "a91f3c8e", "ack_warnings": []},
     )
@@ -107,21 +110,29 @@ def test_simulate_error_header_on_run(client: TestClient) -> None:
 
 
 def test_simulate_error_on_get_run(client: TestClient) -> None:
+    preview = _preview(client, "arrival")
+    created = client.post(
+        f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/runs",
+        json={"mode_id": "arrival", "preview_hash": preview["preview_hash"], "ack_warnings": []},
+    )
+    assert created.status_code == 201, created.text
+    run_id = created.json()["id"]
+    wait_for_run(client, run_id)
     response = client.get(
-        "/api/v1/runs/x", headers={"X-Simulate-Error": "device_timeout"}
+        f"/api/v1/runs/{run_id}", headers={"X-Simulate-Error": "device_timeout"}
     )
     _assert_envelope(response, "device_timeout", 504)
 
 
 def test_validation_error_envelope(client: TestClient) -> None:
-    response = client.post("/api/v1/classrooms/9f1b/runs", json={"preview_hash": "a91f3c8e"})
+    response = client.post(f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/runs", json={"preview_hash": "a91f3c8e"})
     error = _assert_envelope(response, "validation_error", 400)
     assert error["details"]["path"] == "mode_id"
 
 
 def test_request_id_echoed_in_error(client: TestClient) -> None:
     response = client.post(
-        "/api/v1/classrooms/9f1b/runs",
+        f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/runs",
         headers={"X-Request-Id": "req-42"},
         json={"mode_id": "hybrid", "preview_hash": "bad"},
     )
