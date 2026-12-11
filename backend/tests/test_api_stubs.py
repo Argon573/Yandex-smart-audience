@@ -2,9 +2,23 @@ from fastapi.testclient import TestClient
 from urllib.parse import parse_qs, urlsplit
 import re
 import time
+
+from app.classroom_core.catalog import DEFAULT_CLASSROOM_ID, SECOND_CLASSROOM_ID
 from tests.conftest import wait_for_run
 
 MODE_IDS = {"arrival", "lecture", "hybrid", "break", "finish"}
+
+
+def _admin_headers(client: TestClient) -> dict[str, str]:
+    from app.config import settings
+
+    settings.APP_DEMO_ROLE = "admin"
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": settings.APP_DEMO_EMAIL, "password": settings.APP_DEMO_PASSWORD},
+    )
+    assert login.status_code == 200, login.text
+    return {"Authorization": f"Bearer {login.json()['access_token']}"}
 
 
 def test_list_classrooms(client: TestClient) -> None:
@@ -16,7 +30,7 @@ def test_list_classrooms(client: TestClient) -> None:
 
 
 def test_list_modes(client: TestClient) -> None:
-    response = client.get("/api/v1/classrooms/9f1b/modes")
+    response = client.get(f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/modes")
     assert response.status_code == 200
     items = response.json()["items"]
     assert {item["id"] for item in items} == MODE_IDS
@@ -28,7 +42,7 @@ def test_list_modes(client: TestClient) -> None:
 
 
 def test_list_modes_preconditions(client: TestClient) -> None:
-    items = client.get("/api/v1/classrooms/9f1b/modes").json()["items"]
+    items = client.get(f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/modes").json()["items"]
     by_id = {item["id"]: item for item in items}
     lecture_pre = by_id["lecture"]["preconditions"]
     assert lecture_pre and lecture_pre[0]["kind"] == "presence_warning"
@@ -39,7 +53,7 @@ def test_list_modes_preconditions(client: TestClient) -> None:
 
 def test_preview_mode_real(client: TestClient) -> None:
     """Реальный preview hybrid: diff, hash из состояния, presence_absent без движения."""
-    response = client.post("/api/v1/classrooms/9f1b/modes/hybrid/preview")
+    response = client.post(f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/modes/hybrid/preview")
     assert response.status_code == 200
     body = response.json()
     assert body["mode_id"] == "hybrid"
@@ -56,7 +70,7 @@ def test_preview_mode_real(client: TestClient) -> None:
 
 
 def test_preview_lecture_presence_warning(client: TestClient) -> None:
-    response = client.post("/api/v1/classrooms/9f1b/modes/lecture/preview")
+    response = client.post(f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/modes/lecture/preview")
     body = response.json()
     codes = [w["code"] for w in body["warnings"]]
     assert "presence_absent" in codes
@@ -64,31 +78,36 @@ def test_preview_lecture_presence_warning(client: TestClient) -> None:
 
 
 def test_preview_unknown_mode_404(client: TestClient) -> None:
-    response = client.post("/api/v1/classrooms/9f1b/modes/nope/preview")
+    response = client.post(f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/modes/nope/preview")
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "not_found"
 
 
 def test_preview_idempotent_hash(client: TestClient) -> None:
-    first = client.post("/api/v1/classrooms/9f1b/modes/break/preview").json()
-    second = client.post("/api/v1/classrooms/9f1b/modes/break/preview").json()
+    first = client.post(f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/modes/break/preview").json()
+    second = client.post(f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/modes/break/preview").json()
     assert first["state_version"] == second["state_version"]
     assert len(first["preview_hash"]) == len(second["preview_hash"]) == 32
 
 
 def test_mode_detail_and_unknown_mode(client: TestClient) -> None:
-    response = client.get("/api/v1/classrooms/9f1b/modes/hybrid")
+    response = client.get(f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/modes/hybrid")
     assert response.status_code == 200
     assert response.json()["id"] == "hybrid"
     assert len(response.json()["steps"]) == 8
-    response = client.get("/api/v1/classrooms/9f1b/modes/nope")
+    response = client.get(f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/modes/nope")
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "not_found"
 
 
 def test_preview_is_bound_to_classroom(client: TestClient) -> None:
-    preview = client.post("/api/v1/classrooms/first/modes/break/preview").json()
-    response = client.post("/api/v1/classrooms/second/runs", json={
+    headers = _admin_headers(client)
+    preview_response = client.post(
+        f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/modes/break/preview", headers=headers,
+    )
+    assert preview_response.status_code == 200, preview_response.text
+    preview = preview_response.json()
+    response = client.post(f"/api/v1/classrooms/{SECOND_CLASSROOM_ID}/runs", headers=headers, json={
         "mode_id": "break", "preview_hash": preview["preview_hash"], "ack_warnings": [],
     })
     assert response.status_code == 409
@@ -97,8 +116,8 @@ def test_preview_is_bound_to_classroom(client: TestClient) -> None:
 
 def test_preview_expired_returns_410(client: TestClient, monkeypatch) -> None:
     monkeypatch.setattr("app.mode_engine.engine.PREVIEW_TTL_MINUTES", -1)
-    preview = client.post("/api/v1/classrooms/9f1b/modes/break/preview").json()
-    response = client.post("/api/v1/classrooms/9f1b/runs", json={
+    preview = client.post(f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/modes/break/preview").json()
+    response = client.post(f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/runs", json={
         "mode_id": "break", "preview_hash": preview["preview_hash"], "ack_warnings": [],
     })
     assert response.status_code == 410
@@ -106,10 +125,10 @@ def test_preview_expired_returns_410(client: TestClient, monkeypatch) -> None:
 
 
 def test_preview_signature_cannot_be_extended(client: TestClient) -> None:
-    preview = client.post("/api/v1/classrooms/9f1b/modes/break/preview").json()
+    preview = client.post(f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/modes/break/preview").json()
     token = preview["preview_hash"]
     extended = f"{int(token[:8], 16) + 3600:08x}{token[8:]}"
-    response = client.post("/api/v1/classrooms/9f1b/runs", json={
+    response = client.post(f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/runs", json={
         "mode_id": "break", "preview_hash": extended, "ack_warnings": [],
     })
     assert response.status_code == 409
@@ -117,7 +136,7 @@ def test_preview_signature_cannot_be_extended(client: TestClient) -> None:
 
 
 def test_malformed_unicode_preview_returns_stale(client: TestClient) -> None:
-    response = client.post("/api/v1/classrooms/9f1b/runs", json={
+    response = client.post(f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/runs", json={
         "mode_id": "break", "preview_hash": "а" * 32, "ack_warnings": [],
     })
     assert response.status_code == 409
@@ -126,9 +145,9 @@ def test_malformed_unicode_preview_returns_stale(client: TestClient) -> None:
 
 def test_create_run_success(client: TestClient) -> None:
     """Apply hybrid: preview → run 201, шаги применены, status applied."""
-    preview = client.post("/api/v1/classrooms/9f1b/modes/hybrid/preview").json()
+    preview = client.post(f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/modes/hybrid/preview").json()
     response = client.post(
-        "/api/v1/classrooms/9f1b/runs",
+        f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/runs",
         headers={"Idempotency-Key": "1d7f22ab-4c11-4e0a-9a77-0b93d0c2a1f0"},
         json={
             "mode_id": "hybrid",
@@ -153,7 +172,7 @@ def test_create_run_success(client: TestClient) -> None:
 
 
 def test_create_run_idempotent_repeat(client: TestClient) -> None:
-    preview = client.post("/api/v1/classrooms/9f1b/modes/arrival/preview").json()
+    preview = client.post(f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/modes/arrival/preview").json()
     payload = {
         "mode_id": "arrival",
         "preview_hash": preview["preview_hash"],
@@ -161,10 +180,10 @@ def test_create_run_idempotent_repeat(client: TestClient) -> None:
     }
     key = "2d7f22ab-4c11-4e0a-9a77-0b93d0c2a1f0"
     first = client.post(
-        "/api/v1/classrooms/9f1b/runs", headers={"Idempotency-Key": key}, json=payload
+        f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/runs", headers={"Idempotency-Key": key}, json=payload
     )
     second = client.post(
-        "/api/v1/classrooms/9f1b/runs", headers={"Idempotency-Key": key}, json=payload
+        f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/runs", headers={"Idempotency-Key": key}, json=payload
     )
     assert first.status_code == 201
     assert second.status_code == 200
@@ -172,9 +191,9 @@ def test_create_run_idempotent_repeat(client: TestClient) -> None:
 
 
 def test_get_run_finished(client: TestClient) -> None:
-    preview = client.post("/api/v1/classrooms/9f1b/modes/break/preview").json()
+    preview = client.post(f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/modes/break/preview").json()
     created = client.post(
-        "/api/v1/classrooms/9f1b/runs",
+        f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/runs",
         json={
             "mode_id": "break",
             "preview_hash": preview["preview_hash"],
@@ -195,9 +214,9 @@ def test_get_run_unknown_404(client: TestClient) -> None:
 
 
 def test_list_runs_journal(client: TestClient) -> None:
-    preview = client.post("/api/v1/classrooms/9f1b/modes/finish/preview").json()
+    preview = client.post(f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/modes/finish/preview").json()
     client.post(
-        "/api/v1/classrooms/9f1b/runs",
+        f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/runs",
         json={
             "mode_id": "finish",
             "preview_hash": preview["preview_hash"],
@@ -492,10 +511,10 @@ def test_yandex_voice_mode_switch_launches_catalog_run(
 def test_panel_mode_run_updates_yandex_virtual_switches(
     client: TestClient, provider_auth: dict[str, str]
 ) -> None:
-    preview = client.post("/api/v1/classrooms/9f1b/modes/lecture/preview").json()
+    preview = client.post(f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/modes/lecture/preview").json()
     assert preview["can_apply"] is True
     created = client.post(
-        "/api/v1/classrooms/9f1b/runs",
+        f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/runs",
         json={
             "mode_id": "lecture",
             "preview_hash": preview["preview_hash"],
@@ -546,14 +565,14 @@ def test_yandex_action_returns_device_errors_without_mutation(
     assert run("D02", "on", True)["status"] == "DONE"
     assert run("D02", "on", False)["status"] == "DONE"
     assert run("D01", "on", 99)["error_code"] == "INVALID_VALUE"
-    before = client.get("/api/v1/classrooms/9f1b/devices/D02").json()["state"]["on"]
+    before = client.get(f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/devices/D02").json()["state"]["on"]
     fault = client.post(
-        "/api/v1/operator/classrooms/9f1b/simulator/faults",
+        f"/api/v1/operator/classrooms/{DEFAULT_CLASSROOM_ID}/simulator/faults",
         json={"device_id": "D02", "kind": "unavailable"},
     )
     assert fault.status_code == 201
     assert run("D02", "on", not before)["error_code"] == "DEVICE_UNREACHABLE"
-    after = client.get("/api/v1/classrooms/9f1b/devices/D02").json()["state"]["on"]
+    after = client.get(f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/devices/D02").json()["state"]["on"]
     assert after is before
     assert run("missing", "on", True)["error_code"] == "DEVICE_NOT_FOUND"
 
@@ -700,7 +719,10 @@ def test_oauth_token_shape(client: TestClient) -> None:
     next_tokens = refreshed.json()
     assert next_tokens["access_token"] != body["access_token"]
 
-    link = client.get("/api/v1/assistant/link").json()
+    # The fixture operator cannot inspect another teacher's link; only admins can.
+    assert client.get("/api/v1/assistant/link").json()["linked"] is False
+    admin_headers = _admin_headers(client)
+    link = client.get("/api/v1/assistant/link", headers=admin_headers).json()
     assert link["linked"] is True
     assert link["ya_user_id_masked"]
     assert link["access_token_expires_at"]
@@ -722,16 +744,18 @@ def test_oauth_token_shape(client: TestClient) -> None:
     )
     assert revoked_access.status_code == 401
 
-    unlink = client.post("/api/v1/assistant/link/revoke")
+    unlink = client.post("/api/v1/assistant/link/revoke", headers=admin_headers)
     assert unlink.status_code == 200
     assert unlink.json()["revoked"] is True
     assert "ya_user_id_masked" in unlink.json()
-    assert client.get("/api/v1/assistant/link").json()["linked"] is False
+    assert client.get("/api/v1/assistant/link", headers=admin_headers).json()["linked"] is False
 
 
 def test_yandex_unlink_revokes_bearer_and_writes_audit(
     client: TestClient, provider_auth: dict[str, str]
 ) -> None:
+    admin_headers = _admin_headers(client)
+    assert client.get("/api/v1/assistant/link", headers=admin_headers).json()["linked"] is True
     response = client.post(
         "/v1.0/user/unlink", headers={**provider_auth, "X-Request-Id": "unlink-1"}
     )
@@ -742,7 +766,7 @@ def test_yandex_unlink_revokes_bearer_and_writes_audit(
         headers={**provider_auth, "X-Request-Id": "after-unlink"},
     )
     assert denied.status_code == 401
-    assert client.get("/api/v1/assistant/link").json()["linked"] is False
+    assert client.get("/api/v1/assistant/link", headers=admin_headers).json()["linked"] is False
 
 
 def test_oauth_rejects_missing_credentials_invalid_client_and_replayed_code(

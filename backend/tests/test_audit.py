@@ -17,6 +17,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from app.classroom_core.catalog import DEFAULT_CLASSROOM_ID
 from app.config import settings
 from app.deps import engine, in_memory_adapter, run_repository
 from app.mode_engine.engine import ClassroomEngine
@@ -29,7 +30,10 @@ from app.storage.models import AuditEventORM, TeacherAccountORM
 from tests.conftest import wait_for_run
 
 AUDIT_URL = "/api/v1/admin/audit"
-FILTER_START = datetime(2024, 4, 10, 10, tzinfo=timezone.utc)
+# Keep fixtures inside retention even if startup cleanup overlaps their insertion.
+FILTER_START = (datetime.now(timezone.utc) - timedelta(days=2)).replace(
+    hour=10, minute=0, second=0, microsecond=0,
+)
 FILTER_RANGE = {
     "since": FILTER_START.isoformat(),
     "until": (FILTER_START + timedelta(days=1)).isoformat(),
@@ -84,7 +88,7 @@ def _create_user(
 ) -> dict[str, Any]:
     response = client.post(
         "/api/v1/admin/users", headers=headers,
-        json={"email": email, "panel_role": "teacher", **fields},
+        json={"email": email, "panel_role": "teacher", "classroom_ids": [DEFAULT_CLASSROOM_ID], **fields},
     )
     assert response.status_code == 201, response.text
     return response.json()
@@ -227,9 +231,10 @@ def test_audit_pagination_is_newest_first_with_id_tiebreaker(
 @pytest.mark.parametrize(
     "since,until",
     [
-        ("2024-04-10T10:01:00Z", "2024-04-10T10:01:00Z"),
-        ("2024-04-10T13:01:00+03:00", "2024-04-10T06:01:00-04:00"),
-        ("2024-04-10T10:01:00", "2024-04-10T10:01:00"),
+        tuple((FILTER_START + timedelta(minutes=1)).isoformat().replace("+00:00", "Z") for _ in range(2)),
+        tuple((FILTER_START + timedelta(minutes=1)).astimezone(timezone(timedelta(hours=offset))).isoformat()
+              for offset in (3, -4)),
+        tuple((FILTER_START + timedelta(minutes=1)).replace(tzinfo=None).isoformat() for _ in range(2)),
     ],
 )
 def test_audit_time_range_is_inclusive_and_naive_dates_mean_utc(
@@ -467,7 +472,7 @@ def test_login_rate_limit_denial_is_persisted_without_credentials(client: TestCl
 def test_request_metadata_uses_route_template_and_ignores_query_and_private_headers(client: TestClient) -> None:
     bearer = client.headers["Authorization"].split(" ", 1)[1]
     response = client.get(
-        "/api/v1/classrooms/classroom-marker/devices/D05",
+        f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/devices/D05",
         params={"code": "private-query-code", "token": "private-query-token", "raw": "private-query-raw"},
         headers={
             "X-Request-Id": "audit-safe-metadata", "X-Forwarded-For": "203.0.113.99",
@@ -477,12 +482,13 @@ def test_request_metadata_uses_route_template_and_ignores_query_and_private_head
     assert response.status_code == 200, response.text
     event = _event("audit-safe-metadata")
     assert event["path"] == "/api/v1/classrooms/{classroomId}/devices/{deviceId}"
+    assert DEFAULT_CLASSROOM_ID not in event["path"]
     assert event["http_method"] == "GET"
     assert event["client_ip"] == "testclient"
     assert event["duration_ms"] >= 0
     _assert_no_secrets(
         _stored_events(), bearer, "private-query-code", "private-query-token", "private-query-raw",
-        "private-header-marker", "private-cookie-marker", "203.0.113.99", "classroom-marker",
+        "private-header-marker", "private-cookie-marker", "203.0.113.99",
     )
 
 
@@ -652,12 +658,12 @@ def test_provider_business_failure_is_audited_as_failure_even_with_http_200(
 def test_manual_command_records_target_before_after_and_failures(client: TestClient, unavailable: bool) -> None:
     if unavailable:
         fault = client.post(
-            "/api/v1/operator/classrooms/9f1b/simulator/faults",
+            f"/api/v1/operator/classrooms/{DEFAULT_CLASSROOM_ID}/simulator/faults",
             json={"device_id": "D05", "kind": "unavailable"},
         )
         assert fault.status_code == 201, fault.text
     response = client.post(
-        "/api/v1/classrooms/9f1b/devices/D05/commands", headers={"X-Request-Id": "manual-command"},
+        f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/devices/D05/commands", headers={"X-Request-Id": "manual-command"},
         json={"commands": [{"type": "devices.capabilities.range", "instance": "brightness", "value": 15}]},
     )
     assert response.status_code == (502 if unavailable else 200), response.text
@@ -680,7 +686,7 @@ def test_manual_command_records_target_before_after_and_failures(client: TestCli
 
 def test_mode_preview_uses_documented_audit_action(client: TestClient) -> None:
     response = client.post(
-        "/api/v1/classrooms/9f1b/modes/arrival/preview", headers={"X-Request-Id": "preview-action-contract"}
+        f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/modes/arrival/preview", headers={"X-Request-Id": "preview-action-contract"}
     )
     assert response.status_code == 200, response.text
     event = _event("preview-action-contract")
@@ -697,13 +703,13 @@ def test_background_run_uses_real_initiator_and_audit_survives_simulator_reset(
     tokens = _login(client, account["email"], account["temporary_password"])
     client.headers["Authorization"] = f"Bearer {tokens['access_token']}"
     preview_response = client.post(
-        "/api/v1/classrooms/9f1b/modes/arrival/preview", headers={"X-Request-Id": "run-preview"}
+        f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/modes/arrival/preview", headers={"X-Request-Id": "run-preview"}
     )
     assert preview_response.status_code == 200, preview_response.text
     preview = preview_response.json()
     body = {"mode_id": "arrival", "preview_hash": preview["preview_hash"], "ack_warnings": []}
     response = client.post(
-        "/api/v1/classrooms/9f1b/runs", json=body,
+        f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/runs", json=body,
         headers={"Idempotency-Key": "audit-run-once", "X-Request-Id": "run-initiated"},
     )
     assert response.status_code == 201, response.text
@@ -739,7 +745,7 @@ def test_background_run_uses_real_initiator_and_audit_survives_simulator_reset(
         assert event["details"]["status"] == step["status"]
         assert event["details"]["target"] == step["target"]
     retry = client.post(
-        "/api/v1/classrooms/9f1b/runs", json=body, headers={"Idempotency-Key": "audit-run-once"}
+        f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/runs", json=body, headers={"Idempotency-Key": "audit-run-once"}
     )
     assert retry.status_code == 200, retry.text
     assert retry.json()["id"] == run["id"]
@@ -747,7 +753,7 @@ def test_background_run_uses_real_initiator_and_audit_survives_simulator_reset(
 
     before_reset = {event["id"] for event in _stored_events()}
     reset = client.post(
-        "/api/v1/operator/classrooms/9f1b/simulator/reset",
+        f"/api/v1/operator/classrooms/{DEFAULT_CLASSROOM_ID}/simulator/reset",
         headers={**admin_headers, "X-Request-Id": "audit-simulator-reset"},
     )
     assert reset.status_code == 200, reset.text
@@ -763,10 +769,10 @@ def test_background_internal_failure_records_system_actor_and_original_initiator
         raise RuntimeError("private-background-exception-marker")
 
     monkeypatch.setattr(engine, "_execute_steps", fail_execution)
-    preview_response = client.post("/api/v1/classrooms/9f1b/modes/arrival/preview")
+    preview_response = client.post(f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/modes/arrival/preview")
     assert preview_response.status_code == 200, preview_response.text
     response = client.post(
-        "/api/v1/classrooms/9f1b/runs", headers={"X-Request-Id": "failed-background-run"},
+        f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/runs", headers={"X-Request-Id": "failed-background-run"},
         json={"mode_id": "arrival", "preview_hash": preview_response.json()["preview_hash"], "ack_warnings": []},
     )
     assert response.status_code == 201, response.text
@@ -792,7 +798,7 @@ def test_repository_unchanged_waves_and_terminal_updates_do_not_duplicate_events
     run_id = str(uuid4())
     now = datetime.now(timezone.utc)
     run = Run(
-        id=run_id, mode_id="arrival", classroom_id="9f1b", created_at=now, started_at=now,
+        id=run_id, mode_id="arrival", classroom_id=DEFAULT_CLASSROOM_ID, created_at=now, started_at=now,
         requested_by={"id": "repository-owner@example.test", "display_name": "Repository Owner",
                       "role": "operator", "actor_type": "panel", "request_id": "repository-dedup"},
         steps=[
@@ -845,7 +851,7 @@ def test_restart_recovery_records_system_actor_retains_initiator_and_runs_once(c
         "role": "teacher", "actor_type": "panel", "request_id": "restart-initiator",
     }
     interrupted = Run(
-        id=run_id, mode_id="arrival", classroom_id="9f1b", requested_by=initiator,
+        id=run_id, mode_id="arrival", classroom_id=DEFAULT_CLASSROOM_ID, requested_by=initiator,
         created_at=now, started_at=now, counters=Counters(applied=1),
         steps=[
             RunStep(run_id=run_id, sequence=1, device_id="D01", status="applied", before={"on": False},

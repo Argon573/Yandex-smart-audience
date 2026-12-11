@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 from tests.conftest import wait_for_run
 
+from app.classroom_core.catalog import DEFAULT_CLASSROOM_ID
 from app.deps import engine, run_repository
 from app.device_adapter.in_memory import InMemoryAdapter
 from app.mode_engine.catalog import get_mode
@@ -17,7 +18,7 @@ from app.mode_engine.models import Counters, ModeStep, Run, RunStep
 
 
 def _preview(client: TestClient, mode: str) -> dict:
-    return client.post(f"/api/v1/classrooms/9f1b/modes/{mode}/preview").json()
+    return client.post(f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/modes/{mode}/preview").json()
 
 
 def _ack(preview: dict) -> list[str]:
@@ -83,7 +84,7 @@ async def test_run_steps_sorted_by_sequence_after_parallel() -> None:
     """Журнал по sequence, даже если выполняли параллельно."""
     preview = await engine.preview("hybrid")
     run, _ = await engine.run(
-        "hybrid", "c1", preview_hash=preview.preview_hash, ack_warnings=[]
+        "hybrid", DEFAULT_CLASSROOM_ID, preview_hash=preview.preview_hash, ack_warnings=[]
     )
     sequences = [s.sequence for s in run.steps]
     assert sequences == sorted(sequences)
@@ -96,7 +97,7 @@ async def test_restart_marks_running_run_as_interrupted() -> None:
     stale_run = Run(
         id="interrupted-run",
         mode_id="arrival",
-        classroom_id="c1",
+        classroom_id=DEFAULT_CLASSROOM_ID,
         status="running",
         counters=Counters(applied=1),
         idempotency_key="interrupted-key",
@@ -142,7 +143,7 @@ async def test_restart_marks_running_run_as_interrupted() -> None:
 def test_run_persisted_and_readable_from_db(client: TestClient) -> None:
     preview = _preview(client, "break")
     created = client.post(
-        "/api/v1/classrooms/9f1b/runs",
+        f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/runs",
         json={
             "mode_id": "break",
             "preview_hash": preview["preview_hash"],
@@ -168,7 +169,7 @@ def test_list_runs_from_db(client: TestClient) -> None:
     for mode in ("arrival", "break"):
         p = _preview(client, mode)
         response = client.post(
-            "/api/v1/classrooms/9f1b/runs",
+            f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/runs",
             json={"mode_id": mode, "preview_hash": p["preview_hash"], "ack_warnings": _ack(p)},
         )
         assert response.status_code == 201, response.text
@@ -193,7 +194,7 @@ def test_get_unknown_run_from_db_404(client: TestClient) -> None:
 def test_reset_clears_db(client: TestClient) -> None:
     p = _preview(client, "finish")
     response = client.post(
-        "/api/v1/classrooms/9f1b/runs",
+        f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/runs",
         json={
             "mode_id": "finish",
             "preview_hash": p["preview_hash"],
@@ -204,7 +205,7 @@ def test_reset_clears_db(client: TestClient) -> None:
     wait_for_run(client, response.json()["id"])
     assert client.get("/api/v1/runs").json()["total"] == 1
 
-    client.post("/api/v1/operator/classrooms/9f1b/simulator/reset")
+    client.post(f"/api/v1/operator/classrooms/{DEFAULT_CLASSROOM_ID}/simulator/reset")
     assert client.get("/api/v1/runs").json()["total"] == 0
 
 
@@ -221,7 +222,7 @@ def test_sse_finished_run_emits_run_finished(client: TestClient) -> None:
     """После завершения run SSE сразу отдаёт run.finished и закрывается."""
     p = _preview(client, "arrival")
     created = client.post(
-        "/api/v1/classrooms/9f1b/runs",
+        f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/runs",
         json={"mode_id": "arrival", "preview_hash": p["preview_hash"], "ack_warnings": []},
     ).json()
 

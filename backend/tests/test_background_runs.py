@@ -6,6 +6,7 @@ import json
 import httpx
 import pytest
 
+from app.classroom_core.catalog import DEFAULT_CLASSROOM_ID
 from app.deps import engine, in_memory_adapter, run_repository
 from app.config import settings
 from app.main import app
@@ -35,11 +36,11 @@ async def test_background_run_blocks_mutations_and_allows_idempotent_retry(monke
     monkeypatch.setattr(engine, "_execute_steps", delayed)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         await _authenticate(client)
-        preview = (await client.post("/api/v1/classrooms/9f1b/modes/arrival/preview")).json()
+        preview = (await client.post(f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/modes/arrival/preview")).json()
         body = {"mode_id": "arrival", "preview_hash": preview["preview_hash"], "ack_warnings": []}
         headers = {"Idempotency-Key": "background-test"}
         try:
-            response = await client.post("/api/v1/classrooms/9f1b/runs", json=body, headers=headers)
+            response = await client.post(f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/runs", json=body, headers=headers)
             assert response.status_code == 201
             run_id = response.json()["id"]
             assert response.json()["status"] == "running"
@@ -47,15 +48,15 @@ async def test_background_run_blocks_mutations_and_allows_idempotent_retry(monke
             stored = await run_repository.get_run(run_id)
             assert stored is not None and stored.status == "running"
 
-            repeat = await client.post("/api/v1/classrooms/9f1b/runs", json=body, headers=headers)
+            repeat = await client.post(f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/runs", json=body, headers=headers)
             assert repeat.status_code == 200 and repeat.json()["id"] == run_id
-            other = await client.post("/api/v1/classrooms/9f1b/runs", json=body)
+            other = await client.post(f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/runs", json=body)
             assert other.status_code == 409
             operations = [
-                ("/api/v1/operator/classrooms/9f1b/simulator/reset", None),
-                ("/api/v1/operator/classrooms/9f1b/simulator/occupancy", {"detected": True, "presence_minutes": 0}),
-                ("/api/v1/operator/classrooms/9f1b/simulator/faults", {"device_id": "D05", "kind": "unavailable"}),
-                ("/api/v1/classrooms/9f1b/devices/D05/commands", {"commands": [{"type": "devices.capabilities.on_off", "instance": "on", "value": True}]}),
+                (f"/api/v1/operator/classrooms/{DEFAULT_CLASSROOM_ID}/simulator/reset", None),
+                (f"/api/v1/operator/classrooms/{DEFAULT_CLASSROOM_ID}/simulator/occupancy", {"detected": True, "presence_minutes": 0}),
+                (f"/api/v1/operator/classrooms/{DEFAULT_CLASSROOM_ID}/simulator/faults", {"device_id": "D05", "kind": "unavailable"}),
+                (f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/devices/D05/commands", {"commands": [{"type": "devices.capabilities.on_off", "instance": "on", "value": True}]}),
             ]
             for url, payload in operations:
                 conflict = await client.post(url, json=payload)
@@ -64,7 +65,7 @@ async def test_background_run_blocks_mutations_and_allows_idempotent_retry(monke
             release.set()
             await asyncio.wait_for(asyncio.gather(*list(engine._tasks)), 3)
             assert (await run_repository.get_run(run_id)).status == "applied"
-            assert (await client.post("/api/v1/operator/classrooms/9f1b/simulator/reset")).status_code == 200
+            assert (await client.post(f"/api/v1/operator/classrooms/{DEFAULT_CLASSROOM_ID}/simulator/reset")).status_code == 200
         finally:
             release.set()
             await engine.shutdown()
@@ -92,8 +93,8 @@ async def test_sse_snapshot_does_not_miss_completion_during_db_lookup(monkeypatc
     monkeypatch.setattr(engine, "_execute_steps", delayed_execution)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         await _authenticate(client)
-        preview = (await client.post("/api/v1/classrooms/9f1b/modes/arrival/preview")).json()
-        response = await client.post("/api/v1/classrooms/9f1b/runs", json={
+        preview = (await client.post(f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/modes/arrival/preview")).json()
+        response = await client.post(f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/runs", json={
             "mode_id": "arrival", "preview_hash": preview["preview_hash"], "ack_warnings": [],
         })
         run_id = response.json()["id"]
@@ -126,8 +127,8 @@ async def test_background_error_closes_run_and_releases_lock(monkeypatch):
         raise RuntimeError("test failure")
 
     monkeypatch.setattr(engine, "_execute_steps", fail)
-    preview = await engine.preview("arrival", "9f1b")
-    run, _ = await engine.run("arrival", "9f1b", preview_hash=preview.preview_hash, background=True)
+    preview = await engine.preview("arrival", DEFAULT_CLASSROOM_ID)
+    run, _ = await engine.run("arrival", DEFAULT_CLASSROOM_ID, preview_hash=preview.preview_hash, background=True)
     await asyncio.wait_for(asyncio.gather(*list(engine._tasks)), 3)
     persisted = await run_repository.get_run(run.id)
     assert persisted.status == "failed"
@@ -151,14 +152,14 @@ async def test_manual_command_blocks_run_until_command_finishes(monkeypatch):
     monkeypatch.setattr(in_memory_adapter, "execute", delayed)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         await _authenticate(client)
-        preview = (await client.post("/api/v1/classrooms/9f1b/modes/arrival/preview")).json()
+        preview = (await client.post(f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/modes/arrival/preview")).json()
         command = asyncio.create_task(client.post(
-            "/api/v1/classrooms/9f1b/devices/D05/commands",
+            f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/devices/D05/commands",
             json={"commands": [{"type": "devices.capabilities.on_off", "instance": "on", "value": False}]},
         ))
         try:
             await asyncio.wait_for(started.wait(), 2)
-            response = await client.post("/api/v1/classrooms/9f1b/runs", json={
+            response = await client.post(f"/api/v1/classrooms/{DEFAULT_CLASSROOM_ID}/runs", json={
                 "mode_id": "arrival", "preview_hash": preview["preview_hash"], "ack_warnings": [],
             })
             assert response.status_code == 409
@@ -180,8 +181,8 @@ async def test_cancelled_background_run_is_recorded(monkeypatch):
         await asyncio.Event().wait()
 
     monkeypatch.setattr(engine, "_execute_steps", blocked)
-    preview = await engine.preview("arrival", "9f1b")
-    run, _ = await engine.run("arrival", "9f1b", preview_hash=preview.preview_hash, background=True)
+    preview = await engine.preview("arrival", DEFAULT_CLASSROOM_ID)
+    run, _ = await engine.run("arrival", DEFAULT_CLASSROOM_ID, preview_hash=preview.preview_hash, background=True)
     await asyncio.wait_for(started.wait(), 2)
     task = next(iter(engine._tasks))
     task.cancel()

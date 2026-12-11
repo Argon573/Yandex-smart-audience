@@ -13,7 +13,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.errors import ApiError
 from app.api.oauth import authenticate_access_token
 from app.device_adapter.dto import AdapterError, DeviceDescriptor, DeviceState
-from app.deps import in_memory_adapter
+from app.deps import ClassroomContext, classrooms
+from app.classroom_core.catalog import DEFAULT_CLASSROOM_ID
+from app.security.classroom_access import provider_classroom_ids
 from app.mode_engine.exceptions import EngineError, ModeNotFoundError
 from app.observability.audit import audit_request, commit_with_audit, request_actor, set_actor
 from app.observability.metrics import record_failed_provider_action, record_provider_action
@@ -31,7 +33,6 @@ from app.storage.models import OAuthGrantORM
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1.0", tags=["provider"])
-CLASSROOM_ID = "9f1b6a2e-0000-4000-8000-000000000001"
 _STATE_KEY_ALIASES = {"thermostat": "thermostat_mode"}
 _AUDIT_INSTANCES = {
     "on", "brightness", "open", "volume", "mute", "temperature", "thermostat",
@@ -130,6 +131,7 @@ async def _provider_identity(
     session: AsyncSession = Depends(get_session),
 ) -> OAuthGrantORM:
     grant = await authenticate_access_token(session, authorization)
+    request.state.provider_classroom_ids = await provider_classroom_ids(grant, session)
     set_actor(
         request, actor_type="yandex", actor_id=grant.user_id,
         actor_name=grant.user_id, actor_role="voice",
@@ -195,8 +197,21 @@ def _append_action_result(
     audit_request(request, results=audit_results)
 
 
-async def _descriptors() -> dict[str, DeviceDescriptor]:
-    return {device.id: device for device in await in_memory_adapter.describe()}
+def _external_id(classroom_id: str, device_id: str) -> str:
+    # Keep the original room's platform IDs stable for already linked devices.
+    return device_id if classroom_id == DEFAULT_CLASSROOM_ID else f"{classroom_id}:{device_id}"
+
+
+def _resolve_device(request: Request, device_id: str) -> tuple[ClassroomContext, str] | None:
+    if ":" in device_id:
+        classroom_id, local_id = device_id.split(":", 1)
+        if classroom_id == DEFAULT_CLASSROOM_ID:
+            return None
+    else:
+        classroom_id, local_id = DEFAULT_CLASSROOM_ID, device_id
+    if classroom_id not in request.state.provider_classroom_ids:
+        return None
+    return classrooms[classroom_id], local_id
 
 
 def _published(descriptor: DeviceDescriptor) -> bool:
@@ -240,21 +255,22 @@ async def discovery(
     identity: OAuthGrantORM = Depends(_provider_identity),
 ) -> dict[str, Any]:
     audit_request(
-        request, action="provider.discovery", target_type="classroom", target_id=CLASSROOM_ID,
+        request, action="provider.discovery", target_type="oauth_link", target_id=identity.user_id,
     )
-    descriptors = await in_memory_adapter.describe()
     devices = []
-    for descriptor in descriptors:
-        if not _published(descriptor):
-            continue
-        public_descriptor = _public_descriptor(descriptor)
-        devices.append(to_yandex_device(public_descriptor, CLASSROOM_ID))
-    # виртуальные переключатели режимов («Алиса, включи режим лекция»)
-    for descriptor in virtual_modes.descriptors():
-        if not _published(descriptor):
-            continue
-        devices.append(to_yandex_device(_public_descriptor(descriptor), CLASSROOM_ID))
-    audit_request(request, outcome="success", device_ids=[device["id"] for device in devices])
+    for classroom_id in request.state.provider_classroom_ids:
+        room = classrooms[classroom_id]
+        descriptors = [*await room.adapter.describe(), *virtual_modes.descriptors()]
+        for descriptor in descriptors:
+            if not _published(descriptor):
+                continue
+            device = to_yandex_device(_public_descriptor(descriptor), room.id)
+            device["id"] = _external_id(room.id, descriptor.id)
+            if room.id != DEFAULT_CLASSROOM_ID:
+                device["room"] = f"{room.name} — {device['room']}"
+            devices.append(device)
+    audit_request(request, outcome="success", classroom_ids=request.state.provider_classroom_ids,
+                  device_ids=[device["id"] for device in devices])
     return {
         "request_id": _request_id(request),
         "payload": {"user_id": identity.user_id, "devices": devices},
@@ -270,26 +286,30 @@ async def query(
 ) -> dict[str, Any]:
     requested = [device.id for device in body.devices]
     audit_request(
-        request, action="provider.query", target_type="classroom", target_id=CLASSROOM_ID,
-        device_ids=requested,
+        request, action="provider.query", target_type="oauth_link", target_id=_identity.user_id,
+        device_ids=requested, classroom_ids=request.state.provider_classroom_ids,
     )
-    descriptors = await _descriptors()
-    states = await in_memory_adapter.read(requested)
     devices: list[dict[str, Any]] = []
     for device_id in requested:
-        virtual = virtual_modes.descriptor(device_id)
-        if virtual is not None:
-            devices.append(to_yandex_query_state(virtual_modes.read_state(device_id), virtual))
+        resolved = _resolve_device(request, device_id)
+        if resolved is None:
+            devices.append({"id": device_id, "error_code": "DEVICE_NOT_FOUND"})
             continue
-        descriptor = descriptors.get(device_id)
+        room, local_id = resolved
+        virtual = virtual_modes.descriptor(local_id)
+        if virtual is not None:
+            devices.append({**to_yandex_query_state(virtual_modes.read_state(local_id, room.id), virtual), "id": device_id})
+            continue
+        descriptors = {item.id: item for item in await room.adapter.describe()}
+        descriptor = descriptors.get(local_id)
         if descriptor is None or not _published(descriptor):
             devices.append({"id": device_id, "error_code": "DEVICE_NOT_FOUND"})
             continue
-        state = states.get(device_id)
+        state = (await room.adapter.read([local_id])).get(local_id)
         if state is None:
             devices.append({"id": device_id, "error_code": "DEVICE_UNREACHABLE"})
             continue
-        devices.append(to_yandex_query_state(state, _public_descriptor(descriptor)))
+        devices.append({**to_yandex_query_state(state, _public_descriptor(descriptor)), "id": device_id})
     audit_request(
         request, outcome="failure" if any(device.get("error_code") for device in devices) else "success",
         results=[{"device_id": device["id"], "error_code": device.get("error_code")} for device in devices],
@@ -306,31 +326,43 @@ async def action(
 ) -> dict[str, Any]:
     audit_results = [_action_intent(device) for device in body.payload.devices]
     audit_request(
-        request, action="provider.action", target_type="classroom", target_id=CLASSROOM_ID,
-        actor=request_actor(request), results=audit_results,
+        request, action="provider.action", target_type="oauth_link", target_id=_identity.user_id,
+        actor=request_actor(request), results=audit_results, classroom_ids=request.state.provider_classroom_ids,
     )
-    descriptors = await _descriptors()
     results: list[dict[str, Any]] = []
     for requested, detail in zip(body.payload.devices, audit_results):
+        resolved = _resolve_device(request, requested.id)
+        if resolved is None:
+            _append_action_result(request, results, audit_results, detail,
+                                  _failed_capabilities(requested, "DEVICE_NOT_FOUND", detail))
+            continue
+        room, local_id = resolved
+        external_id = requested.id
+        requested = requested.model_copy(update={"id": local_id})
+        detail["classroom_id"] = room.id
         if virtual_modes.is_virtual(requested.id):
-            detail["before"] = _audit_state(virtual_modes.read_state(requested.id).state)
-            result = await _apply_mode_action(request, requested, detail)
-            detail["after"] = _audit_state(virtual_modes.read_state(requested.id).state)
+            detail["before"] = _audit_state(virtual_modes.read_state(requested.id, room.id).state)
+            result = await _apply_mode_action(request, requested, detail, room.id)
+            result["id"] = external_id
+            detail["after"] = _audit_state(virtual_modes.read_state(requested.id, room.id).state)
             _append_action_result(request, results, audit_results, detail, result)
             continue
+        descriptors = {item.id: item for item in await room.adapter.describe()}
         descriptor = descriptors.get(requested.id)
+        # Responses use platform IDs; adapter operations use only local IDs.
+        response_device = requested.model_copy(update={"id": external_id})
         if descriptor is None or not _published(descriptor):
             _append_action_result(
                 request, results, audit_results, detail,
-                _failed_capabilities(requested, "DEVICE_NOT_FOUND", detail),
+                _failed_capabilities(response_device, "DEVICE_NOT_FOUND", detail),
             )
             continue
 
-        state = await in_memory_adapter.read([requested.id])
+        state = await room.adapter.read([requested.id])
         if requested.id not in state:
             _append_action_result(
                 request, results, audit_results, detail,
-                _failed_capabilities(requested, "DEVICE_UNREACHABLE", detail),
+                _failed_capabilities(response_device, "DEVICE_UNREACHABLE", detail),
             )
             continue
         detail["before"] = _audit_state(state[requested.id].state)
@@ -359,46 +391,51 @@ async def action(
 
         if failure:
             _append_action_result(
-                request, results, audit_results, detail, _failed_capabilities(requested, failure, detail),
+                request, results, audit_results, detail, _failed_capabilities(response_device, failure, detail),
             )
             continue
         if not target:
             _append_action_result(
                 request, results, audit_results, detail,
-                _failed_capabilities(requested, "INVALID_ACTION", detail),
+                _failed_capabilities(response_device, "INVALID_ACTION", detail),
             )
             continue
 
         try:
-            result = await in_memory_adapter.execute(
-                requested.id,
-                DeviceState(
-                    device_id=requested.id,
-                    state=target,
-                    updated_at=state[requested.id].updated_at,
-                    source="voice",
-                ),
-            )
+            async with room.engine.exclusive_mutation():
+                result = await room.adapter.execute(
+                    requested.id,
+                    DeviceState(
+                        device_id=requested.id,
+                        state=target,
+                        updated_at=state[requested.id].updated_at,
+                        source="voice",
+                    ),
+                )
+                fresh = (await room.adapter.read([requested.id]))[requested.id]
         except AdapterError as exc:
             _append_action_result(
                 request, results, audit_results, detail,
-                _failed_capabilities(requested, _platform_error(exc), detail),
+                _failed_capabilities(response_device, _platform_error(exc), detail),
             )
+            continue
+        except EngineError as exc:
+            _append_action_result(request, results, audit_results, detail,
+                                  _failed_capabilities(response_device, _mode_error(exc), detail))
             continue
         except Exception:
             _append_action_result(
                 request, results, audit_results, detail,
-                _failed_capabilities(requested, "INTERNAL_ERROR", detail),
+                _failed_capabilities(response_device, "INTERNAL_ERROR", detail),
             )
             continue
 
-        fresh = (await in_memory_adapter.read([requested.id]))[requested.id]
         detail["after"] = _audit_state(fresh.state)
-        _record_voice_action(request, requested.id, target, fresh)
+        _record_voice_action(request, requested.id, target, fresh, room.id)
         _append_action_result(
             request, results, audit_results, detail,
             {
-                "id": requested.id,
+                "id": external_id,
                 "capabilities": [
                     to_yandex_action_capability(
                         capability.type,
@@ -426,6 +463,7 @@ async def action(
 
 async def _apply_mode_action(
     request: Request, requested: ActionDevice, audit_result: dict[str, Any] | None = None,
+    classroom_id: str = DEFAULT_CLASSROOM_ID,
 ) -> dict[str, Any]:
     """Включение виртуального переключателя = запуск режима через движок.
 
@@ -449,12 +487,16 @@ async def _apply_mode_action(
 
     desired = all(capability.state.value for capability in requested.capabilities)
     if not desired:
-        state = virtual_modes.deactivate(requested.id)
-        _record_voice_action(request, requested.id, {"on": False}, state)
+        try:
+            async with classrooms[classroom_id].engine.exclusive_mutation():
+                state = virtual_modes.deactivate(requested.id, classroom_id)
+        except EngineError as exc:
+            return _failed_capabilities(requested, _mode_error(exc), audit_result)
+        _record_voice_action(request, requested.id, {"on": False}, state, classroom_id)
         return _mode_result(requested, state)
 
     try:
-        run = await virtual_modes.launch(mode_id, CLASSROOM_ID, requested_by=request_actor(request))
+        run = await virtual_modes.launch(mode_id, classroom_id, requested_by=request_actor(request))
         if audit_result is not None:
             audit_result["run_id"] = run.id
             audit_result["mode_id"] = mode_id
@@ -471,8 +513,8 @@ async def _apply_mode_action(
         logger.exception("voice mode launch failed: mode=%s", mode_id)
         return _failed_capabilities(requested, "INTERNAL_ERROR", audit_result)
 
-    state = virtual_modes.read_state(requested.id)
-    _record_voice_action(request, requested.id, {"on": True}, state)
+    state = virtual_modes.read_state(requested.id, classroom_id)
+    _record_voice_action(request, requested.id, {"on": True}, state, classroom_id)
     return _mode_result(requested, state)
 
 
@@ -512,7 +554,7 @@ def _mode_error(exc: EngineError) -> str:
 def _failed_capabilities(
     device: ActionDevice, error_code: str, audit_result: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    record_failed_provider_action()
+    record_failed_provider_action(audit_result.get("classroom_id") if audit_result else None)
     if audit_result is not None:
         audit_result["error_code"] = error_code
     return {
@@ -543,7 +585,8 @@ def _platform_error(exc: AdapterError) -> str:
 
 
 def _record_voice_action(
-    request: Request, device_id: str, target: dict[str, Any], state: DeviceState
+    request: Request, device_id: str, target: dict[str, Any], state: DeviceState,
+    classroom_id: str = DEFAULT_CLASSROOM_ID,
 ) -> None:
     history = getattr(request.app.state, "voice_commands", None)
     if history is None:
@@ -554,13 +597,15 @@ def _record_voice_action(
             "ts": state.updated_at.isoformat(),
             "source": "voice",
             "device_id": device_id,
+            "classroom_id": classroom_id,
+            "user_id": request_actor(request)["id"],
             "state": dict(state.state),
             "command": dict(target),
             "request_id": _request_id(request),
         }
     )
     del history[:-1000]
-    record_provider_action()
+    record_provider_action(classroom_id)
 
 
 @router.post("/user/unlink", dependencies=[Depends(provider_api_limit)])

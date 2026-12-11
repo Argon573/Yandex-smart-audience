@@ -7,6 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from app.classroom_core.catalog import DEFAULT_CLASSROOM_ID
 from app.config import settings
 from app.storage.db import SessionLocal
 from app.storage.models import TeacherAccountORM
@@ -50,6 +51,7 @@ def _create_user(
             "display_name": display_name,
             "panel_role": panel_role,
             "yandex_enabled": yandex_enabled,
+            "classroom_ids": [DEFAULT_CLASSROOM_ID],
         },
     )
     assert response.status_code == 201, response.text

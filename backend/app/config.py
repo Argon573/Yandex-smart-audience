@@ -1,4 +1,4 @@
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -38,6 +38,7 @@ class Settings(BaseSettings):
     SSE_ENABLED: bool = True
 
     LOG_LEVEL: str = "INFO"
+    AUDIT_RETENTION_DAYS: int = Field(default=30, ge=1, le=36500)
 
     @model_validator(mode="after")
     def set_secure_transport_default(self) -> "Settings":

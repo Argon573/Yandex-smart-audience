@@ -10,12 +10,13 @@ from uuid import uuid4
 # Принудительно изолировать БД до импорта app: фикстуры удаляют журнал.
 _test_db_dir = tempfile.TemporaryDirectory(prefix="smart-classroom-tests-")
 os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{_test_db_dir.name}/test.db"
+os.environ["AUDIT_RETENTION_DAYS"] = "30"
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import delete
 
-from app.deps import engine, run_repository
+from app.deps import classrooms, engine, run_repository
 from app.main import app
 from app.observability.metrics import reset_provider_actions
 from app.provider import virtual_modes
@@ -118,7 +119,8 @@ def _create_test_yandex_access_token(scope: str = "classroom:control") -> str:
 @pytest.fixture(autouse=True)
 def _reset_simulator_state():
     """Чистый старт: seed + без faults + пустой журнал в памяти и в БД (AC-02)."""
-    engine._reset_all()
+    for room in classrooms.values():
+        room.engine._reset_all()
     reset_provider_actions()
     virtual_modes.reset()
     app.state.voice_commands = []
@@ -158,7 +160,8 @@ def _reset_simulator_state():
         settings.APP_DEMO_ROLE,
         settings.ENFORCE_HTTPS,
     ) = old_settings
-    engine._reset_all()
+    for room in classrooms.values():
+        room.engine._reset_all()
     reset_provider_actions()
     virtual_modes.reset()
     app.state.voice_commands = []
