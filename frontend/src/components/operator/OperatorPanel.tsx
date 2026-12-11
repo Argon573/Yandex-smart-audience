@@ -13,11 +13,15 @@ import {
   useSetOccupancy,
 } from '@/hooks/use-operator'
 import { useRoomPlan } from '@/hooks/use-room'
+import { useSessionUser } from '@/hooks/use-session'
+import { CLASSROOM_ID } from '@/lib/constants'
 import { deviceLabel } from '@/lib/device-display'
 import type { FaultKind } from '@/types/api'
 
 export function OperatorPanel() {
-  const room = useRoomPlan()
+  const session = useSessionUser()
+  const classroomId = session?.classroom_ids[0] || CLASSROOM_ID
+  const room = useRoomPlan(classroomId)
   const faults = useFaults()
   const inject = useInjectFault()
   const remove = useRemoveFault()

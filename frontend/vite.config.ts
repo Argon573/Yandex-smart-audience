@@ -20,11 +20,11 @@ export default defineConfig({
     allowedHosts: ['svoboda-45.ru', 'www.svoboda-45.ru'],
     proxy: {
       '/api': {
-        target: 'http://localhost:8001',
+        target: 'http://localhost:8002',
         changeOrigin: true,
       },
       '/healthz': {
-        target: 'http://localhost:8001',
+        target: 'http://localhost:8002',
         changeOrigin: true,
       },
     },

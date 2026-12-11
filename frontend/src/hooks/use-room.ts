@@ -1,16 +1,17 @@
 import { useQuery } from '@tanstack/react-query'
 import { useEffect } from 'react'
 
-import { fetchRoomPlan } from '@/api/room'
+import { fetchClassroom } from '@/api/classrooms'
 import { ROOM_POLL_INTERVAL_MS } from '@/lib/constants'
 import { useTelemetryStore } from '@/stores/telemetry-store'
 
-export function useRoomPlan() {
+export function useRoomPlan(classroomId: string | undefined) {
   const markFetched = useTelemetryStore((s) => s.markFetched)
 
   const query = useQuery({
-    queryKey: ['room'],
-    queryFn: fetchRoomPlan,
+    queryKey: ['room', classroomId],
+    queryFn: () => fetchClassroom(classroomId!),
+    enabled: Boolean(classroomId),
     refetchInterval: ROOM_POLL_INTERVAL_MS,
   })
 

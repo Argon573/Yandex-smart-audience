@@ -20,7 +20,6 @@ import { Dialog } from '@/components/ui/dialog'
 import { Spinner } from '@/components/ui/spinner'
 import { useSessionUser } from '@/hooks/use-session'
 import { useRun } from '@/hooks/use-run'
-import { CLASSROOM_ID } from '@/lib/constants'
 import { deviceLabel, formatDeviceState, formatStepAction } from '@/lib/device-display'
 import { consolePath } from '@/lib/session'
 import { cn } from '@/lib/utils'
@@ -34,6 +33,7 @@ export function ExecutionPage() {
 function ExecutionScreen({ runId }: { runId: string | null }) {
   const session = useSessionUser()
   const { run, isLoading, isError } = useRun(runId)
+  const classroomId = run?.classroom_id
   const [overrides, setOverrides] = useState<Record<number, StepStatus>>({})
   const [retrying, setRetrying] = useState<number[]>([])
   const [dismissed, setDismissed] = useState<number[]>([])
@@ -88,17 +88,18 @@ function ExecutionScreen({ runId }: { runId: string | null }) {
             : run?.outcome_message
 
   const home = consolePath(session?.role)
-  const nextPath = isFinish && finishedOk ? home : `/classroom/${CLASSROOM_ID}`
+  const roomPath = classroomId ? `/classroom/${classroomId}` : home
+  const nextPath = isFinish && finishedOk ? home : roomPath
   const nextLabel = isFinish && finishedOk ? 'К списку аудиторий' : finishedPartial ? 'К режимам' : 'К аудитории'
 
   async function retrySteps(targets: RunStepPayload[]) {
-    if (targets.length === 0) return
+    if (targets.length === 0 || !classroomId) return
     setRetryError('')
     setDismissed((current) => current.filter((sequence) => !targets.some((step) => step.sequence === sequence)))
     setRetrying(targets.map((step) => step.sequence))
     for (const step of targets) {
       try {
-        await sendDeviceCommands(step.device_id, commandsFromStatePatch(step.target))
+        await sendDeviceCommands(step.device_id, commandsFromStatePatch(step.target), classroomId)
         setOverrides((current) => ({ ...current, [step.sequence]: 'applied' }))
       } catch (cause) {
         setRetryError(cause instanceof ApiError ? cause.message : 'Не удалось повторить шаг')
@@ -115,7 +116,7 @@ function ExecutionScreen({ runId }: { runId: string | null }) {
     <PhoneChrome
       title={run?.mode_title || 'Аудитория'}
       showBack
-      backTo={`/classroom/${CLASSROOM_ID}`}
+      backTo={roomPath}
       footer={
         finishedOk || finishedPartial ? (
           <div className="space-y-2">

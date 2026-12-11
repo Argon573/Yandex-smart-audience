@@ -13,8 +13,8 @@ React 18+/19 + Vite + TypeScript. Пульт Control Plane (S1/S3/S4/S5) и па
 ## Запуск
 
 ```bash
-# из корня монорепо — бэкенд на :8001
-cd backend && uvicorn app.main:app --reload --port 8001
+# бэкенд (нужны APP_DEMO_EMAIL / APP_DEMO_PASSWORD / APP_DEMO_ROLE=admin)
+cd backend && uvicorn app.main:app --reload --port 8002
 
 # фронт
 cd frontend
@@ -22,7 +22,11 @@ npm install
 npm run dev   # http://localhost:5173
 ```
 
-Dev-прокси Vite пробрасывает `/api` → `http://localhost:8001`. CORS бэкенда также разрешает origin `5173`.
+Dev-прокси Vite пробрасывает `/api` → `http://localhost:8002`.
+
+Логин берёт учётки с сервера (`TeacherAccountORM` или bootstrap `APP_DEMO_*`).
+Админка: `GET/POST/PATCH/DELETE /api/v1/admin/users`, сброс пароля, audit.
+Список мест: `GET /api/v1/classrooms` (уже отфильтрован по доступу).
 
 ## Экраны
 

@@ -10,16 +10,32 @@ import { ApiError, type DevicePayload } from '@/types/api'
 
 interface DeviceEditDialogProps {
   device: DevicePayload | null
+  classroomId: string
   open: boolean
   onClose: () => void
 }
 
-export function DeviceEditDialog({ device, open, onClose }: DeviceEditDialogProps) {
+export function DeviceEditDialog({ device, classroomId, open, onClose }: DeviceEditDialogProps) {
   if (!device || !open) return null
-  return <DeviceEditForm key={device.id} device={device} onClose={onClose} />
+  return (
+    <DeviceEditForm
+      key={device.id}
+      device={device}
+      classroomId={classroomId}
+      onClose={onClose}
+    />
+  )
 }
 
-function DeviceEditForm({ device, onClose }: { device: DevicePayload; onClose: () => void }) {
+function DeviceEditForm({
+  device,
+  classroomId,
+  onClose,
+}: {
+  device: DevicePayload
+  classroomId: string
+  onClose: () => void
+}) {
   const queryClient = useQueryClient()
   const [brightness, setBrightness] = useState(Number(device.state.brightness ?? 50))
   const [openPct, setOpenPct] = useState(Number(device.state.open ?? 0))
@@ -57,10 +73,10 @@ function DeviceEditForm({ device, onClose }: { device: DevicePayload; onClose: (
         }
       }
       if (Object.keys(patch).length === 0) patch.on = powered
-      return sendDeviceCommands(device.id, commandsFromStatePatch(patch))
+      return sendDeviceCommands(device.id, commandsFromStatePatch(patch), classroomId)
     },
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ['room'] })
+      await queryClient.invalidateQueries({ queryKey: ['room', classroomId] })
       onClose()
     },
     onError: (cause) => {

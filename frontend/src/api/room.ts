@@ -1,11 +1,10 @@
+import { fetchClassroom } from '@/api/classrooms'
 import { CLASSROOM_ID } from '@/lib/constants'
-import { apiRequest } from '@/lib/api-client'
 import type { RoomPlan } from '@/types/api'
 
-export function fetchRoomPlan(): Promise<RoomPlan> {
-  return apiRequest<RoomPlan>('/api/v1/room')
+/** @deprecated предпочитайте fetchClassroom(classroomId) */
+export function fetchRoomPlan(classroomId = CLASSROOM_ID): Promise<RoomPlan> {
+  return fetchClassroom(classroomId)
 }
 
-export function fetchClassroom(classroomId = CLASSROOM_ID): Promise<RoomPlan> {
-  return apiRequest<RoomPlan>(`/api/v1/classrooms/${classroomId}`)
-}
+export { fetchClassroom }

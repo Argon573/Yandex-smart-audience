@@ -12,6 +12,6 @@ export function previewMode(
 ): Promise<PreviewResult> {
   return apiRequest<PreviewResult>(
     `/api/v1/classrooms/${classroomId}/modes/${modeId}/preview`,
-    { method: 'POST' },
+    { method: 'POST', body: {} },
   )
 }

@@ -1,7 +1,4 @@
-import { useNavigate } from 'react-router-dom'
-
-import { useSessionUser } from '@/hooks/use-session'
-import { consolePath } from '@/lib/session'
+import { useNavigate, useParams } from 'react-router-dom'
 
 import { DeviceEditDialog } from '@/components/classroom/DeviceEditDialog'
 import { DevicesTab } from '@/components/classroom/DevicesTab'
@@ -13,13 +10,17 @@ import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { useModes } from '@/hooks/use-modes'
 import { useRoomPlan } from '@/hooks/use-room'
+import { useSessionUser } from '@/hooks/use-session'
+import { consolePath } from '@/lib/session'
 import { useUiStore } from '@/stores/ui-store'
+import { ApiError } from '@/types/api'
 
 export function ClassroomPage() {
+  const { classroomId = '' } = useParams()
   const navigate = useNavigate()
   const session = useSessionUser()
-  const room = useRoomPlan()
-  const modes = useModes()
+  const room = useRoomPlan(classroomId)
+  const modes = useModes(classroomId)
 
   const tab = useUiStore((s) => s.classroomTab)
   const setTab = useUiStore((s) => s.setClassroomTab)
@@ -38,7 +39,9 @@ export function ClassroomPage() {
         size="lg"
         className="w-full"
         disabled={!selectedModeId}
-        onClick={() => selectedModeId && void navigate(`/preview/${selectedModeId}`)}
+        onClick={() =>
+          selectedModeId && void navigate(`/classroom/${classroomId}/preview/${selectedModeId}`)
+        }
       >
         Предпросмотр изменений
       </Button>
@@ -54,7 +57,7 @@ export function ClassroomPage() {
 
   return (
     <PhoneChrome
-      title={room.data?.name ?? 'Аудитория I 206'}
+      title={room.data?.name ?? 'Аудитория'}
       showBack
       backTo={consolePath(session?.role)}
       footer={footer}
@@ -92,9 +95,14 @@ export function ClassroomPage() {
         <div className="flex justify-center py-16">
           <Spinner className="h-6 w-6 text-app-purple" />
         </div>
+      ) : room.isError ? (
+        <div className="mt-6 rounded-3xl bg-red-50 p-4 text-sm text-app-danger">
+          {room.error instanceof ApiError
+            ? room.error.message
+            : 'Не удалось открыть аудиторию. Возможно, доступ не выдан.'}
+        </div>
       ) : (
         <div className="mt-4 xl:grid xl:grid-cols-[300px_minmax(0,1fr)] xl:gap-6">
-          {/* Desktop: режимы всегда слева */}
           <aside className="hidden xl:block">
             <div className="sticky top-24 rounded-3xl bg-white/70 p-4 shadow-sm">
               <ModesTab
@@ -110,7 +118,10 @@ export function ClassroomPage() {
                 size="lg"
                 className="mt-4 w-full"
                 disabled={!selectedModeId}
-                onClick={() => selectedModeId && void navigate(`/preview/${selectedModeId}`)}
+                onClick={() =>
+                  selectedModeId &&
+                  void navigate(`/classroom/${classroomId}/preview/${selectedModeId}`)
+                }
               >
                 Предпросмотр
               </Button>
@@ -118,7 +129,6 @@ export function ClassroomPage() {
           </aside>
 
           <div>
-            {/* На xl вкладка «Режимы» дублирует план/устройства; режимы уже слева */}
             <div className="xl:hidden">
               {tab === 'modes' ? (
                 <ModesTab
@@ -166,6 +176,7 @@ export function ClassroomPage() {
 
       <DeviceEditDialog
         device={editingDevice}
+        classroomId={classroomId}
         open={Boolean(editingDeviceId)}
         onClose={() => setEditingDeviceId(null)}
       />
