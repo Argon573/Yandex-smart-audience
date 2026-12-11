@@ -39,7 +39,7 @@ export function Dialog({
         {description ? <p className="mt-1 text-sm text-app-muted">{description}</p> : null}
         <div className="mt-4">{children}</div>
         {footer ? (
-          <div className="mt-5 flex flex-col gap-2 sm:flex-row-reverse sm:justify-start">{footer}</div>
+          <div className="mt-5 flex flex-col gap-2">{footer}</div>
         ) : null}
         {!footer ? (
           <Button variant="ghost" className="mt-3 w-full" onClick={onClose}>

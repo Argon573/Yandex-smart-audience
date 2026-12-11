@@ -17,7 +17,10 @@ export function SegmentedTabs<T extends string>({
   onChange,
 }: SegmentedTabsProps<T>) {
   return (
-    <div className="grid grid-cols-3 gap-1 rounded-2xl bg-white p-1 shadow-sm">
+    <div
+      className="grid gap-1 rounded-2xl bg-white p-1 shadow-sm"
+      style={{ gridTemplateColumns: `repeat(${items.length}, minmax(0, 1fr))` }}
+    >
       {items.map((item) => {
         const active = item.id === value
         return (

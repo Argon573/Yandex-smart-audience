@@ -10,6 +10,7 @@ interface SliderProps {
   disabled?: boolean
 }
 
+/** Простой нейтральный range для симулятора. В пульте преподавателя не используется. */
 export function Slider({
   value,
   min = 0,
@@ -27,9 +28,9 @@ export function Slider({
       step={step}
       value={value}
       disabled={disabled}
-      onChange={(e) => onValueChange(Number(e.target.value))}
+      onChange={(event) => onValueChange(Number(event.target.value))}
       className={cn(
-        'h-2 w-full cursor-pointer appearance-none rounded-full bg-gray-200 accent-app-blue disabled:opacity-50',
+        'h-2 w-full cursor-pointer appearance-none rounded-full bg-gray-200 accent-app-purple disabled:opacity-50',
         className,
       )}
     />

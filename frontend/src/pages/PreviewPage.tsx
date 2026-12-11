@@ -5,18 +5,17 @@ import { PhoneChrome } from '@/components/layout/PhoneChrome'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { useApplyMode, useModes, usePreviewMode } from '@/hooks/use-modes'
-import { CLASSROOM_ID } from '@/lib/constants'
 import { deviceLabel, formatBeforeAfter } from '@/lib/device-display'
 import { humanizeBlockingReason } from '@/lib/utils'
 import { useUiStore } from '@/stores/ui-store'
 import { ApiError } from '@/types/api'
 
 export function PreviewPage() {
-  const { modeId = '' } = useParams()
+  const { classroomId = '', modeId = '' } = useParams()
   const navigate = useNavigate()
-  const modes = useModes()
-  const preview = usePreviewMode()
-  const apply = useApplyMode()
+  const modes = useModes(classroomId)
+  const preview = usePreviewMode(classroomId)
+  const apply = useApplyMode(classroomId)
 
   const ackWarnings = useUiStore((s) => s.ackWarnings)
   const setAckWarnings = useUiStore((s) => s.setAckWarnings)
@@ -26,20 +25,18 @@ export function PreviewPage() {
   const modeTitle = modes.data?.items.find((m) => m.id === modeId)?.title ?? modeId
 
   useEffect(() => {
-    if (!modeId) return
+    if (!modeId || !classroomId) return
     setAckWarnings([])
     preview.mutate(modeId)
-    // запускаем preview при смене режима
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [modeId])
+  }, [modeId, classroomId])
 
   const data = preview.data
   const changing = data?.steps.filter((s) => s.status === 'will_change') ?? []
   const unacked = (data?.warnings ?? []).map((w) => w.code).filter((c) => !ackWarnings.includes(c))
   const canApply = Boolean(data?.can_apply) && unacked.length === 0 && !apply.isPending
 
-  const primaryLabel =
-    modeId === 'finish' ? 'Завершить занятие' : 'Запустить режим'
+  const primaryLabel = modeId === 'finish' ? 'Завершить занятие' : 'Запустить режим'
 
   const handleApply = () => {
     if (!data || !modeId) return
@@ -62,7 +59,7 @@ export function PreviewPage() {
     <PhoneChrome
       title="Что изменится"
       showBack
-      backTo={`/classroom/${CLASSROOM_ID}`}
+      backTo={`/classroom/${classroomId}`}
       footer={
         <div className="space-y-2 md:flex md:items-center md:gap-3 md:space-y-0">
           <Button size="lg" className="w-full md:order-2" disabled={!canApply} onClick={handleApply}>
@@ -70,7 +67,7 @@ export function PreviewPage() {
             {primaryLabel}
           </Button>
           <Link
-            to={`/classroom/${CLASSROOM_ID}`}
+            to={`/classroom/${classroomId}`}
             className="block text-center text-sm font-semibold text-app-muted md:order-1 md:whitespace-nowrap md:px-3"
           >
             Вернуться к режимам
@@ -118,7 +115,7 @@ export function PreviewPage() {
               >
                 <input
                   type="checkbox"
-                  className="mt-1 accent-app-blue"
+                  className="mt-1 accent-app-purple"
                   checked={ackWarnings.includes(warning.code)}
                   onChange={() => toggleAckWarning(warning.code)}
                 />

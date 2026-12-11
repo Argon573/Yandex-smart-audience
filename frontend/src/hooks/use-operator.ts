@@ -24,6 +24,7 @@ export function useInjectFault() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['faults'] })
       void queryClient.invalidateQueries({ queryKey: ['room'] })
+      void queryClient.invalidateQueries({ queryKey: ['classrooms'] })
     },
   })
 }
@@ -35,6 +36,7 @@ export function useRemoveFault() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['faults'] })
       void queryClient.invalidateQueries({ queryKey: ['room'] })
+      void queryClient.invalidateQueries({ queryKey: ['classrooms'] })
     },
   })
 }
