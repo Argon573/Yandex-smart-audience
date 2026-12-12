@@ -8,7 +8,8 @@ WORKDIR /app
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip "setuptools>=84.2.1" "wheel>=0.46.2" \
-    && pip install --no-cache-dir -r requirements.txt
+    && pip install --no-cache-dir -r requirements.txt \
+    && python -c "import ensurepip; from pathlib import Path; bundled = Path(ensurepip.__file__).parent / '_bundled'; [archive.unlink() for archive in bundled.glob('setuptools-*.whl')]"
 
 COPY . .
 
