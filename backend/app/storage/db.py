@@ -2,8 +2,8 @@
 
 from sqlalchemy import inspect, text
 from sqlalchemy.ext.asyncio import (
-    AsyncEngine,
     AsyncConnection,
+    AsyncEngine,
     AsyncSession,
     async_sessionmaker,
     create_async_engine,
@@ -80,7 +80,7 @@ async def ensure_classroom_access_columns(connection: AsyncConnection) -> None:
         if table not in tables:
             continue
         columns = await connection.run_sync(
-            lambda conn: {column["name"] for column in inspect(conn).get_columns(table)}
+            lambda conn, table=table: {column["name"] for column in inspect(conn).get_columns(table)}
         )
         if "classroom_ids" not in columns:
             await connection.execute(text(f"ALTER TABLE {table} ADD COLUMN classroom_ids {definition}"))

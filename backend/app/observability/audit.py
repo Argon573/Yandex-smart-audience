@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 import math
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from itertools import islice
 from time import perf_counter
 from typing import Any
@@ -137,7 +137,7 @@ def _request_event(request: Request, status_code: int) -> AuditEventORM:
             target_type, target_id = kind, str(params[key])
             break
     return AuditEventORM(
-        occurred_at=datetime.now(timezone.utc),
+        occurred_at=datetime.now(UTC),
         **context.get("actor", {"actor_type": "anonymous", "actor_id": "", "actor_name": "", "actor_role": ""}),
         action=str(context.get("action", _ACTIONS.get(endpoint_name, "http.request")))[:96],
         target_type=str(context.get("target_type", target_type))[:32],

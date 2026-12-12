@@ -3,14 +3,13 @@ from __future__ import annotations
 import time
 from collections import defaultdict, deque
 from threading import Lock
-from typing import Deque
 
 from fastapi import HTTPException, Request
 
 from app.api.errors import ApiError
 
 _lock = Lock()
-_requests: dict[str, Deque[float]] = defaultdict(deque)
+_requests: dict[str, deque[float]] = defaultdict(deque)
 PROVIDER_API_MAX_REQUESTS = 120
 PROVIDER_API_WINDOW_SECONDS = 60
 

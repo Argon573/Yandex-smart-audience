@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 
@@ -38,7 +38,7 @@ async def test_execute_applies_and_read_returns_it(adapter: InMemoryAdapter) -> 
     target = DeviceState(
         device_id="D05",
         state={"brightness": 35},
-        updated_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(UTC),
         source="manual",
     )
     result = await adapter.execute("D05", target)

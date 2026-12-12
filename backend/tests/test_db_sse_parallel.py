@@ -2,11 +2,10 @@
 
 import asyncio
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 from fastapi.testclient import TestClient
-from tests.conftest import wait_for_run
 
 from app.classroom_core.catalog import DEFAULT_CLASSROOM_ID
 from app.deps import engine, run_repository
@@ -15,6 +14,7 @@ from app.mode_engine.catalog import get_mode
 from app.mode_engine.engine import ClassroomEngine
 from app.mode_engine.groups import build_execution_groups
 from app.mode_engine.models import Counters, ModeStep, Run, RunStep
+from tests.conftest import wait_for_run
 
 
 def _preview(client: TestClient, mode: str) -> dict:
@@ -93,7 +93,7 @@ async def test_run_steps_sorted_by_sequence_after_parallel() -> None:
 
 @pytest.mark.asyncio
 async def test_restart_marks_running_run_as_interrupted() -> None:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     stale_run = Run(
         id="interrupted-run",
         mode_id="arrival",

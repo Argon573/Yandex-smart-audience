@@ -7,8 +7,8 @@ import httpx
 import pytest
 
 from app.classroom_core.catalog import DEFAULT_CLASSROOM_ID
-from app.deps import engine, in_memory_adapter, run_repository
 from app.config import settings
+from app.deps import engine, in_memory_adapter, run_repository
 from app.main import app
 
 

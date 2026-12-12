@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -6,12 +6,17 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.oauth import _as_utc
+from app.deps import ClassroomContext
 from app.observability.audit import audit_request, commit_with_audit
+from app.security.classroom_access import provider_classroom_ids, require_classroom
+from app.security.internal_auth import (
+    InternalUser,
+    get_current_internal_user,
+    require_internal_user,
+    require_roles,
+)
 from app.storage.db import get_session
 from app.storage.models import OAuthGrantORM
-from app.security.internal_auth import InternalUser, get_current_internal_user, require_internal_user, require_roles
-from app.security.classroom_access import require_classroom, provider_classroom_ids
-from app.deps import ClassroomContext
 
 router = APIRouter(
     prefix="/api/v1/assistant",
@@ -40,7 +45,7 @@ async def link_status(
             )
         ).all()
     )
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     active = [grant for grant in grants if not grant.consumed and _as_utc(grant.expires_at) > now]
     selected_ids = set()
     for grant in active:
@@ -109,7 +114,7 @@ async def revoke_link(
             )
         ).all()
     )
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     active = [grant for grant in grants if not grant.consumed and _as_utc(grant.expires_at) > now]
     family_ids = {grant.family_id for grant in active}
     user_id = active[0].user_id if active else ""

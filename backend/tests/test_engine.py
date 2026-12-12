@@ -1,15 +1,15 @@
 """Доменные тесты ClassroomEngine: preview-diff, предусловия, run, идемпотентность."""
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from app.config import settings
 from app.device_adapter.dto import DeviceState
 from app.device_adapter.in_memory import InMemoryAdapter
-from app.mode_engine.engine import ClassroomEngine
 from app.mode_engine.catalog import get_mode
+from app.mode_engine.engine import ClassroomEngine
 from app.mode_engine.exceptions import EngineError, ModeNotFoundError
 from app.storage.run_repository import RunRepository
 
@@ -25,7 +25,7 @@ def _target(device_id: str, state: dict[str, object]) -> DeviceState:
     return DeviceState(
         device_id=device_id,
         state=state,
-        updated_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(UTC),
         source="manual",
     )
 
@@ -58,7 +58,7 @@ async def test_preview_expiration_and_classroom_binding(local_engine: ClassroomE
     assert mode is not None
     expired = local_engine._preview_token(
         preview, states, mode, "c1",
-        expires=int((datetime.now(timezone.utc) - timedelta(seconds=1)).timestamp()),
+        expires=int((datetime.now(UTC) - timedelta(seconds=1)).timestamp()),
     )
     with pytest.raises(EngineError) as exc:
         await local_engine.run("break", "c1", preview_hash=expired)
@@ -223,7 +223,7 @@ async def test_idempotent_retry_survives_preview_expiry(local_engine: ClassroomE
     # Протухание токена имитируем подменой часов только после сохранения run.
     from unittest.mock import patch
     with patch("app.mode_engine.engine.datetime") as clock:
-        clock.now.return_value = datetime.now(timezone.utc) + timedelta(minutes=20)
+        clock.now.return_value = datetime.now(UTC) + timedelta(minutes=20)
         repeated, created = await local_engine.run(
             "arrival", "c1", preview_hash=preview.preview_hash, idempotency_key="expired-retry"
         )

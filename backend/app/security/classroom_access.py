@@ -7,11 +7,11 @@ from app.api.errors import ApiError
 from app.classroom_core.catalog import DEFAULT_CLASSROOM_ID
 from app.config import settings
 from app.deps import ClassroomContext, classrooms
+from app.observability.audit import audit_request
 from app.security.accounts import find_account
 from app.security.internal_auth import InternalUser, get_current_internal_user
 from app.storage.db import get_session
 from app.storage.models import OAuthGrantORM
-from app.observability.audit import audit_request
 
 
 def validate_classroom_ids(ids: list[str]) -> list[str]:

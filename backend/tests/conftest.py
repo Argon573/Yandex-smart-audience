@@ -4,7 +4,7 @@ import asyncio
 import os
 import tempfile
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 # Принудительно изолировать БД до импорта app: фикстуры удаляют журнал.
@@ -16,12 +16,12 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import delete
 
-from app.deps import classrooms, engine, run_repository
+from app.config import settings
+from app.deps import classrooms, run_repository
 from app.main import app
 from app.observability.metrics import reset_provider_actions
 from app.provider import virtual_modes
 from app.security.rate_limit import reset_rate_limits
-from app.config import settings
 from app.storage.db import SessionLocal
 from app.storage.models import AuditEventORM, OAuthGrantORM, TeacherAccountORM
 
@@ -59,7 +59,7 @@ def _create_test_access_token() -> str:
     import secrets
 
     token = secrets.token_urlsafe(32)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     async def create() -> None:
         async with SessionLocal() as session:
@@ -90,7 +90,7 @@ def _create_test_yandex_access_token(scope: str = "classroom:control") -> str:
     import secrets
 
     token = secrets.token_urlsafe(32)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     async def create() -> None:
         async with SessionLocal() as session:

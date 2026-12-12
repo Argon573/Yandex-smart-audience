@@ -8,7 +8,17 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.api import admin, admin_page, assistant, auth, control_plane, oauth, operator, provider_api, runs
+from app.api import (
+    admin,
+    admin_page,
+    assistant,
+    auth,
+    control_plane,
+    oauth,
+    operator,
+    provider_api,
+    runs,
+)
 from app.api.errors import (
     ApiError,
     api_error_handler,
@@ -18,9 +28,9 @@ from app.api.errors import (
 )
 from app.config import settings
 from app.deps import classrooms, run_repository
-from app.observability.middleware import RequestIdMiddleware
 from app.observability.audit import AuditMiddleware
 from app.observability.audit_retention import audit_retention_worker
+from app.observability.middleware import RequestIdMiddleware
 from app.observability.routes import router as observability_router
 from app.security.transport import TransportSecurityMiddleware
 

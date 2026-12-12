@@ -2,20 +2,17 @@
 
 import asyncio
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.errors import ApiError, error_responses, simulate_error
 from app.config import settings
 from app.deps import ClassroomContext, classrooms, run_repository
-from app.security.classroom_access import require_classroom, check_classroom_access, panel_classroom_ids
-from app.security.internal_auth import InternalUser, get_current_internal_user
-from app.storage.db import SessionLocal, get_session
-from sqlalchemy.ext.asyncio import AsyncSession
 from app.device_adapter.in_memory import seed_descriptors, seed_states
 from app.mode_engine.catalog import get_mode
 from app.mode_engine.engine import compute_preview_hash
@@ -23,7 +20,17 @@ from app.mode_engine.exceptions import EngineError, ModeNotFoundError
 from app.mode_engine.models import Counters, Run, RunStep
 from app.observability.audit import audit_request, request_actor
 from app.provider import virtual_modes
-from app.security.internal_auth import require_internal_user
+from app.security.classroom_access import (
+    check_classroom_access,
+    panel_classroom_ids,
+    require_classroom,
+)
+from app.security.internal_auth import (
+    InternalUser,
+    get_current_internal_user,
+    require_internal_user,
+)
+from app.storage.db import SessionLocal, get_session
 
 router = APIRouter(
     prefix="/api/v1",
@@ -204,7 +211,7 @@ def _example_run_payload() -> dict[str, Any]:
         raise RuntimeError("catalog: режим hybrid не найден")
     names = {d.id: d.name for d in seed_descriptors()}
     states = seed_states()
-    base = datetime(2026, 11, 3, 16, 40, 0, tzinfo=timezone.utc)
+    base = datetime(2026, 11, 3, 16, 40, 0, tzinfo=UTC)
     run_id = "run-01j8zk3m4n5p6q7r8s9t0v1w2x"
 
     steps: list[RunStep] = []
@@ -532,7 +539,7 @@ async def run_events(request: Request, runId: str, authorized: Run = Depends(aut
             while True:
                 try:
                     event = await asyncio.wait_for(queue.get(), timeout=15.0)
-                except (asyncio.TimeoutError, TimeoutError):
+                except TimeoutError:
                     if not await still_authorized():
                         return
                     yield ": heartbeat\n\n"

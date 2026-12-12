@@ -6,7 +6,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import delete, select
 
@@ -22,7 +22,7 @@ DELETE_BATCH_SIZE = 500
 
 async def delete_expired_audit_events(*, now: datetime | None = None) -> int:
     """Keep the exact cutoff and newer events; release the DB after each batch."""
-    cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=settings.AUDIT_RETENTION_DAYS)
+    cutoff = (now or datetime.now(UTC)) - timedelta(days=settings.AUDIT_RETENTION_DAYS)
     expired_ids = (
         select(AuditEventORM.id)
         .where(AuditEventORM.occurred_at < cutoff)

@@ -1,6 +1,12 @@
-from typing import Protocol, Sequence, runtime_checkable
+from collections.abc import Sequence
+from typing import Protocol, runtime_checkable
 
-from app.device_adapter.dto import AdapterInfo, CommandResult, DeviceDescriptor, DeviceState
+from app.device_adapter.dto import (
+    AdapterInfo,
+    CommandResult,
+    DeviceDescriptor,
+    DeviceState,
+)
 
 
 @runtime_checkable

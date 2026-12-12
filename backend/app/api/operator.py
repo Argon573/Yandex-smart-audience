@@ -1,20 +1,23 @@
 """Operator API (C-06): fault injection, занятость, сброс, health, summary (S7–S9)."""
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 
-from app.api.errors import ApiError, api_error_from_adapter, error_responses, simulate_error
-from app.observability.metrics import provider_action_success_rate, provider_actions_total
-from app.observability.audit import audit_request, request_actor
+from app.api.errors import api_error_from_adapter, error_responses, simulate_error
 from app.api.mutation_guard import mutation_guard
 from app.config import settings
 from app.deps import ClassroomContext
-from app.security.classroom_access import require_classroom
-from app.provider import virtual_modes
 from app.device_adapter.dto import AdapterError, Fault
+from app.observability.audit import audit_request, request_actor
+from app.observability.metrics import (
+    provider_action_success_rate,
+    provider_actions_total,
+)
+from app.provider import virtual_modes
+from app.security.classroom_access import require_classroom
 from app.security.internal_auth import require_roles
 
 router = APIRouter(
@@ -476,5 +479,5 @@ async def summary(window: str = "1h", room: ClassroomContext = Depends(require_c
             "success_rate": provider_action_success_rate(room.id),
         },
         "energy": {"devices_off_after_finish": 0, "estimated_watts_saved": 0},
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": datetime.now(UTC).isoformat(),
     }

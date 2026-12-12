@@ -1,7 +1,8 @@
-from fastapi.testclient import TestClient
-from urllib.parse import parse_qs, urlsplit
 import re
 import time
+from urllib.parse import parse_qs, urlsplit
+
+from fastapi.testclient import TestClient
 
 from app.classroom_core.catalog import DEFAULT_CLASSROOM_ID, SECOND_CLASSROOM_ID
 from tests.conftest import wait_for_run

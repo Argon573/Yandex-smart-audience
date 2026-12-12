@@ -8,6 +8,7 @@ from app.api.errors import ApiError
 from app.config import settings
 from app.observability.audit import audit_request, set_actor
 from app.security.accounts import authenticate_account
+from app.security.classroom_access import panel_classroom_ids
 from app.security.internal_auth import (
     InternalUser,
     configured_internal_user,
@@ -18,7 +19,6 @@ from app.security.internal_auth import (
 )
 from app.security.rate_limit import app_login_limit, app_refresh_limit
 from app.storage.db import get_session
-from app.security.classroom_access import panel_classroom_ids
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 

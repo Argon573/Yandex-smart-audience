@@ -3,8 +3,8 @@ from __future__ import annotations
 import hashlib
 import hmac
 import secrets
-from datetime import datetime, timedelta, timezone
-from typing import Annotated, Any
+from datetime import UTC, datetime, timedelta
+from typing import Annotated
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from uuid import uuid4
 
@@ -18,14 +18,14 @@ from app.config import settings
 from app.observability.audit import audit_request, commit_with_audit, set_actor
 from app.security.accounts import find_account
 from app.security.passwords import verify_password
-from app.storage.db import SessionLocal, get_session
-from app.storage.models import OAuthGrantORM
 from app.security.rate_limit import (
     oauth_authorize_get_limit,
     oauth_authorize_post_limit,
     oauth_revoke_limit,
     oauth_token_limit,
 )
+from app.storage.db import SessionLocal, get_session
+from app.storage.models import OAuthGrantORM
 
 router = APIRouter(prefix="/oauth", tags=["oauth"])
 Session = Annotated[AsyncSession, Depends(get_session)]
@@ -75,12 +75,12 @@ class RevokeRequest(BaseModel):
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _as_utc(value: datetime) -> datetime:
     # SQLite strips timezone info from DateTime(timezone=True) columns.
-    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value
 
 
 def _hash(token: str) -> str:

@@ -1,6 +1,11 @@
 from typing import Any
 
-from app.device_adapter.dto import CapabilitySpec, DeviceDescriptor, DeviceState, PropertySpec
+from app.device_adapter.dto import (
+    CapabilitySpec,
+    DeviceDescriptor,
+    DeviceState,
+    PropertySpec,
+)
 
 _ROOM_NAMES = {
     "Z1": "Преподавательская",
