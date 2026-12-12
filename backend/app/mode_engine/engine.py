@@ -12,11 +12,11 @@ import asyncio
 import hashlib
 import hmac
 import json
+import logging
 import re
 import secrets
-import logging
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
@@ -106,7 +106,7 @@ class ClassroomEngine:
             return 0
 
         interrupted = await self._repository.list_running_runs()
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         for run in interrupted:
             for step in run.steps:
                 if step.status != "pending":
@@ -130,7 +130,7 @@ class ClassroomEngine:
             if run.started_at is not None:
                 started_at = run.started_at
                 if started_at.tzinfo is None:
-                    started_at = started_at.replace(tzinfo=timezone.utc)
+                    started_at = started_at.replace(tzinfo=UTC)
                 run.duration_ms = _elapsed_ms(started_at)
             else:
                 run.duration_ms = 0
@@ -218,15 +218,18 @@ class ClassroomEngine:
 
             # недоступный прибор не блокирует сам по себе (continue_on_error →
             # partial); блок даёт только предусловие read_check (§11 hybrid)
-            if before_state is not None and not before_state.reachable:
-                if step.device_id not in unreachable_devices:
-                    unreachable_devices.append(step.device_id)
+            if (
+                before_state is not None
+                and not before_state.reachable
+                and step.device_id not in unreachable_devices
+            ):
+                unreachable_devices.append(step.device_id)
 
         # предусловия каталога (Часть 3, §11)
         for precondition in mode.preconditions:
             if precondition.kind == "presence_warning":
                 motion = (states.get("D11") or DeviceState(
-                    device_id="D11", updated_at=datetime.now(timezone.utc)
+                    device_id="D11", updated_at=datetime.now(UTC)
                 )).state.get("motion")
                 if motion != "detected":
                     presence_absent = True
@@ -237,7 +240,7 @@ class ClassroomEngine:
                         read_check_failed = True
             elif precondition.kind == "motion_quiet_5min":
                 motion = (states.get("D11") or DeviceState(
-                    device_id="D11", updated_at=datetime.now(timezone.utc)
+                    device_id="D11", updated_at=datetime.now(UTC)
                 )).state.get("motion")
                 presence_minutes = getattr(self._adapter, "presence_minutes", 0)
                 # тихо ≥ 5 мин при motion=not_detected → можно без подтверждения
@@ -274,7 +277,7 @@ class ClassroomEngine:
             )
 
         state_version = _state_version_sum(states)
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         will_change = sum(1 for s in steps if s.status == "will_change")
         result = PreviewResult(
             mode_id=mode_id,
@@ -307,7 +310,7 @@ class ClassroomEngine:
             assert preview.expires_at is not None
             expires = int(preview.expires_at.timestamp())
             # Отдаём клиенту именно тот срок, который закодирован в токене.
-            preview.expires_at = datetime.fromtimestamp(expires, timezone.utc)
+            preview.expires_at = datetime.fromtimestamp(expires, UTC)
         snapshot = {
             "classroom_id": classroom_id,
             "mode": mode.model_dump(mode="json"),
@@ -508,7 +511,7 @@ class ClassroomEngine:
             int(preview_hash[:8], 16)
             if re.fullmatch(r"[0-9a-f]{32}", preview_hash) else None
         )
-        if expires is not None and datetime.now(timezone.utc).timestamp() >= expires:
+        if expires is not None and datetime.now(UTC).timestamp() >= expires:
             raise EngineError("preview_expired", "Предпросмотр старше 15 минут.")
         expected = (
             self._preview_token(preview, states, mode, classroom_id, expires=expires)
@@ -592,7 +595,7 @@ class ClassroomEngine:
         requested_by: dict[str, Any] | None,
     ) -> Run:
         """Сохранить running до начала выполнения и ответа клиенту."""
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         run = Run(
             id=str(uuid4()),
             mode_id=mode.id,
@@ -640,7 +643,7 @@ class ClassroomEngine:
             await self._execute_steps(run, mode)
         except BaseException as exc:
             logger.exception("Background run %s interrupted", run.id)
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
             for step in run.steps:
                 if step.status == "pending":
                     step.status = "error"
@@ -694,7 +697,7 @@ class ClassroomEngine:
 
     async def _execute_steps(self, run: Run, mode: Mode) -> Run:
         """Волновой runner: параллельные шаги, сохранение и SSE."""
-        now = run.started_at or datetime.now(timezone.utc)
+        now = run.started_at or datetime.now(UTC)
         step_by_sequence = {step.sequence: step for step in run.steps}
 
         stop_requested = False
@@ -707,7 +710,7 @@ class ClassroomEngine:
                 for spec in group:
                     step = step_by_sequence[spec.sequence]
                     step.status = "skipped"
-                    step.finished_at = datetime.now(timezone.utc)
+                    step.finished_at = datetime.now(UTC)
                     step.duration_ms = 0
                     self._notify(
                         run.id,
@@ -731,7 +734,7 @@ class ClassroomEngine:
                     asyncio.gather(*coroutines, return_exceptions=True),
                     timeout=max(0, run_deadline - loop.time()),
                 )
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 results = []
                 stop_requested = True
                 for spec in group:
@@ -742,7 +745,7 @@ class ClassroomEngine:
                     step.error_code = "device_timeout"
                     step.error_text = "Превышено общее время выполнения режима."
                     step.manual_hint = "Проверьте состояние приборов и повторите запуск."
-                    step.finished_at = datetime.now(timezone.utc)
+                    step.finished_at = datetime.now(UTC)
                     if step.started_at is not None:
                         step.duration_ms = _elapsed_ms(step.started_at)
                     else:
@@ -754,7 +757,7 @@ class ClassroomEngine:
 
             # Не оставлять шаг pending, если корутина завершилась нештатно
             # вне обработчика _execute_single_step (например, была отменена).
-            for spec, result in zip(group, results):
+            for spec, result in zip(group, results, strict=False):
                 if isinstance(result, BaseException):
                     step = step_by_sequence[spec.sequence]
                     step.status = "error"
@@ -763,7 +766,7 @@ class ClassroomEngine:
                         f"Внутренняя ошибка выполнения шага ({type(result).__name__})."
                     )
                     step.manual_hint = "Проверьте журнал сервера и состояние прибора."
-                    step.finished_at = datetime.now(timezone.utc)
+                    step.finished_at = datetime.now(UTC)
                     if step.started_at is not None:
                         step.duration_ms = _elapsed_ms(step.started_at)
                     self._notify(
@@ -791,7 +794,7 @@ class ClassroomEngine:
             error=sum(1 for s in run.steps if s.status == "error"),
         )
         run.counters = counters
-        finished = datetime.now(timezone.utc)
+        finished = datetime.now(UTC)
         run.finished_at = finished
         run.duration_ms = _elapsed_ms(now)
         run.outcome_message = _outcome_message(run, mode)
@@ -826,7 +829,7 @@ class ClassroomEngine:
         step: RunStep,
     ) -> RunStep:
         """Выполнить один шаг (read → skip/error/apply). Мутирует step, шлёт SSE."""
-        step.started_at = datetime.now(timezone.utc)
+        step.started_at = datetime.now(UTC)
         step_started = step.started_at
 
         try:
@@ -842,7 +845,7 @@ class ClassroomEngine:
                 step.manual_hint = (
                     f"Проверьте питание/связь «{step.device_name}» и повторите."
                 )
-                step.finished_at = datetime.now(timezone.utc)
+                step.finished_at = datetime.now(UTC)
                 step.duration_ms = _elapsed_ms(step_started)
                 return step
 
@@ -852,7 +855,7 @@ class ClassroomEngine:
             ):
                 step.status = "skipped"
                 step.after = before
-                step.finished_at = datetime.now(timezone.utc)
+                step.finished_at = datetime.now(UTC)
                 step.duration_ms = _elapsed_ms(step_started)
                 return step
 
@@ -864,7 +867,7 @@ class ClassroomEngine:
                 step.after = dict(result)
             # status=error уже выставлен внутри _execute_with_retries
 
-            step.finished_at = datetime.now(timezone.utc)
+            step.finished_at = datetime.now(UTC)
             step.duration_ms = _elapsed_ms(step_started)
             return step
         except AdapterError as exc:
@@ -872,17 +875,18 @@ class ClassroomEngine:
             step.error_code = exc.code
             step.error_text = exc.message
             step.manual_hint = exc.manual_hint
-            step.finished_at = datetime.now(timezone.utc)
+            step.finished_at = datetime.now(UTC)
             step.duration_ms = _elapsed_ms(step_started)
             return step
         except Exception as exc:
+            logger.exception("Device step failed")
             step.status = "error"
             step.error_code = "internal_error"
             step.error_text = (
                 f"Внутренняя ошибка выполнения шага ({type(exc).__name__})."
             )
             step.manual_hint = "Проверьте журнал сервера и состояние прибора."
-            step.finished_at = datetime.now(timezone.utc)
+            step.finished_at = datetime.now(UTC)
             step.duration_ms = _elapsed_ms(step_started)
             return step
         finally:
@@ -912,7 +916,7 @@ class ClassroomEngine:
                     DeviceState(
                         device_id=device_id,
                         state=dict(target),
-                        updated_at=datetime.now(timezone.utc),
+                        updated_at=datetime.now(UTC),
                         source="mode_run",
                     ),
                     timeout_ms=settings.STEP_TIMEOUT_MS,
@@ -948,7 +952,7 @@ class ClassroomEngine:
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[list[Run], int]:
-        items = sorted(self._runs.values(), key=lambda r: r.created_at or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+        items = sorted(self._runs.values(), key=lambda r: r.created_at or datetime.min.replace(tzinfo=UTC), reverse=True)
         if classroom_id is not None:
             items = [r for r in items if r.classroom_id == classroom_id]
         if mode_id is not None:
@@ -988,7 +992,7 @@ class ClassroomEngine:
 
 
 def _elapsed_ms(since: datetime) -> int:
-    return max(0, int((datetime.now(timezone.utc) - since).total_seconds() * 1000))
+    return max(0, int((datetime.now(UTC) - since).total_seconds() * 1000))
 
 
 def _outcome_message(run: Run, mode: Mode) -> str:

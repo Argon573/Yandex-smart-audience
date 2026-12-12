@@ -14,11 +14,11 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
-from app.deps import classrooms
 from app.classroom_core.catalog import DEFAULT_CLASSROOM_ID
+from app.deps import classrooms
 from app.device_adapter.dto import CapabilitySpec, DeviceDescriptor, DeviceState
 from app.mode_engine.catalog import MODES, get_mode
 from app.mode_engine.exceptions import EngineError, ModeNotFoundError
@@ -55,7 +55,7 @@ _active_modes: dict[str, tuple[str | None, datetime]] = {}
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def reset(classroom_id: str | None = None) -> None:

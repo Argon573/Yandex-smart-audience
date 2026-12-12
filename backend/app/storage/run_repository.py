@@ -1,6 +1,6 @@
 """RunRepository: сохранение/чтение журнала запусков в SQLite (Часть 2, C-02)."""
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import delete, func, select
@@ -104,7 +104,7 @@ class RunRepository:
 
         def event(action: str, details: dict[str, Any], *, outcome: str = "success", target_type: str = "run", target_id: str = run.id) -> None:
             session.add(AuditEventORM(
-                occurred_at=datetime.now(timezone.utc), **actor, action=action,
+                occurred_at=datetime.now(UTC), **actor, action=action,
                 target_type=target_type, target_id=target_id[:254], outcome=outcome,
                 request_id=str(initiator.get("request_id", ""))[:128],
                 duration_ms=run.duration_ms if action == "run.finished" else None,

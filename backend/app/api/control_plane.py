@@ -1,11 +1,12 @@
 """Control Plane (C-01): план аудитории, карточки приборов, modes, preview, команды."""
 
 import math
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.errors import (
     ApiError,
@@ -13,13 +14,9 @@ from app.api.errors import (
     error_responses,
     simulate_error,
 )
-from app.deps import ClassroomContext, classrooms
-from app.classroom_core.catalog import DEFAULT_CLASSROOM_ID
-from app.security.classroom_access import require_classroom, panel_classroom_ids
-from app.security.internal_auth import InternalUser, get_current_internal_user
-from app.storage.db import get_session
-from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.mutation_guard import mutation_guard
+from app.classroom_core.catalog import DEFAULT_CLASSROOM_ID
+from app.deps import ClassroomContext, classrooms
 from app.device_adapter.contract import ClassroomDeviceAdapter
 from app.device_adapter.dto import AdapterError, DeviceDescriptor, DeviceState
 from app.device_adapter.in_memory import SEED_ZONES, seed_descriptors, seed_states
@@ -27,7 +24,13 @@ from app.mode_engine.catalog import MODES, get_mode
 from app.mode_engine.exceptions import ModeNotFoundError
 from app.mode_engine.models import PreviewResult
 from app.observability.audit import audit_request
-from app.security.internal_auth import require_internal_user
+from app.security.classroom_access import panel_classroom_ids, require_classroom
+from app.security.internal_auth import (
+    InternalUser,
+    get_current_internal_user,
+    require_internal_user,
+)
+from app.storage.db import get_session
 
 router = APIRouter(
     prefix="/api/v1",
@@ -249,7 +252,7 @@ def _device_payload(
         "managability": descriptor.managability,
         "state": dict(state.state) if state else {},
         "state_version": state.state_version if state else 0,
-        "updated_at": (state.updated_at if state else datetime.now(timezone.utc)).isoformat(),
+        "updated_at": (state.updated_at if state else datetime.now(UTC)).isoformat(),
         "source": state.source if state else "simulator",
         "status": _ui_status(state) if state else "unavailable",
     }
@@ -491,7 +494,7 @@ async def device_command(
             DeviceState(
                 device_id=deviceId,
                 state=target,
-                updated_at=datetime.now(timezone.utc),
+                updated_at=datetime.now(UTC),
                 source="manual",
             ),
         )

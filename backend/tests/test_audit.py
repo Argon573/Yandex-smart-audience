@@ -8,7 +8,7 @@ import asyncio
 import json
 import math
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
@@ -31,7 +31,7 @@ from tests.conftest import wait_for_run
 
 AUDIT_URL = "/api/v1/admin/audit"
 # Keep fixtures inside retention even if startup cleanup overlaps their insertion.
-FILTER_START = (datetime.now(timezone.utc) - timedelta(days=2)).replace(
+FILTER_START = (datetime.now(UTC) - timedelta(days=2)).replace(
     hour=10, minute=0, second=0, microsecond=0,
 )
 FILTER_RANGE = {
@@ -176,7 +176,7 @@ def test_audit_read_returns_persisted_schema_and_records_one_view(
     }
     for item in page["items"]:
         assert required <= item.keys()
-        assert datetime.fromisoformat(item["occurred_at"].replace("Z", "+00:00")).utcoffset() == timedelta(0)
+        assert datetime.fromisoformat(item["occurred_at"]).utcoffset() == timedelta(0)
         assert isinstance(item["details"], dict)
         assert item["duration_ms"] >= 0
     viewed = _event(request_id)
@@ -245,7 +245,7 @@ def test_audit_time_range_is_inclusive_and_naive_dates_mean_utc(
     assert page["total"] == 2
     assert [item["id"] for item in page["items"]] == [filter_events[2]["id"], filter_events[1]["id"]]
     for item in page["items"]:
-        assert datetime.fromisoformat(item["occurred_at"].replace("Z", "+00:00")) == FILTER_START + timedelta(minutes=1)
+        assert datetime.fromisoformat(item["occurred_at"]) == FILTER_START + timedelta(minutes=1)
         assert item["occurred_at"].endswith(("+00:00", "Z"))
 
 
@@ -318,7 +318,7 @@ def test_user_crud_snapshots_and_actor_survive_both_accounts_being_deleted(
     assert [row["action"] for row in rows] == [
         "user.created", "user.updated", "user.password_reset", "user.deleted",
     ]
-    for row, status in zip(rows, (201, 200, 200, 204)):
+    for row, status in zip(rows, (201, 200, 200, 204), strict=True):
         assert row["actor_type"] == "panel"
         assert row["actor_id"] == administrator["email"]
         assert row["actor_name"] == "Audit Administrator"
@@ -796,7 +796,7 @@ def test_repository_unchanged_waves_and_terminal_updates_do_not_duplicate_events
     client: TestClient, terminal_status: str
 ) -> None:
     run_id = str(uuid4())
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     run = Run(
         id=run_id, mode_id="arrival", classroom_id=DEFAULT_CLASSROOM_ID, created_at=now, started_at=now,
         requested_by={"id": "repository-owner@example.test", "display_name": "Repository Owner",
@@ -845,7 +845,7 @@ def test_repository_unchanged_waves_and_terminal_updates_do_not_duplicate_events
 
 def test_restart_recovery_records_system_actor_retains_initiator_and_runs_once(client: TestClient) -> None:
     run_id = str(uuid4())
-    now = datetime.now(timezone.utc) - timedelta(seconds=5)
+    now = datetime.now(UTC) - timedelta(seconds=5)
     initiator = {
         "id": "interrupted-owner@example.test", "display_name": "Interrupted Teacher",
         "role": "teacher", "actor_type": "panel", "request_id": "restart-initiator",

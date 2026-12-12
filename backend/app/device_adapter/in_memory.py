@@ -1,5 +1,5 @@
-from datetime import datetime, timedelta, timezone
-from typing import Sequence
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from app.device_adapter.dto import (
@@ -13,7 +13,7 @@ from app.device_adapter.dto import (
     PropertySpec,
 )
 
-SEED_TS = datetime(2026, 10, 27, 10, 14, 52, tzinfo=timezone.utc)
+SEED_TS = datetime(2026, 10, 27, 10, 14, 52, tzinfo=UTC)
 
 SEED_ZONES: list[dict[str, str]] = [
     {
@@ -341,7 +341,7 @@ class InMemoryAdapter:
             update={
                 "state": merged,
                 "reachable": True,
-                "updated_at": datetime.now(timezone.utc),
+                "updated_at": datetime.now(UTC),
                 "source": target.source,
                 "state_version": current.state_version + 1,
             }
@@ -374,7 +374,7 @@ class InMemoryAdapter:
         return AdapterInfo(
             adapter="in_memory",
             status=status,  # type: ignore[arg-type]
-            checked_at=datetime.now(timezone.utc),
+            checked_at=datetime.now(UTC),
             devices=devices,
         )
 
@@ -412,7 +412,7 @@ class InMemoryAdapter:
                 device_id,
                 details={"device_id": device_id},
             )
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         expires_at = now + timedelta(seconds=ttl_seconds) if ttl_seconds else None
         fault = Fault(
             id=str(uuid4()),
@@ -480,7 +480,7 @@ class InMemoryAdapter:
             update={
                 "state": merged,
                 "reachable": True,
-                "updated_at": datetime.now(timezone.utc),
+                "updated_at": datetime.now(UTC),
                 "source": source,  # type: ignore[arg-type]
                 "state_version": current.state_version + 1,
             }
@@ -496,7 +496,7 @@ class InMemoryAdapter:
         self.preview_revision += 1
 
     def _expire_faults(self) -> None:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         for fault in self._faults.values():
             if fault.active and fault.expires_at is not None and fault.expires_at <= now:
                 fault.active = False
@@ -512,7 +512,7 @@ class InMemoryAdapter:
             faults,
             key=lambda f: (
                 priority.get(f.kind, 3),
-                f.created_at or datetime.min.replace(tzinfo=timezone.utc),
+                f.created_at or datetime.min.replace(tzinfo=UTC),
                 f.id,
             ),
             default=None,

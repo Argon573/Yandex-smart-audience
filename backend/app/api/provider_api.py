@@ -1,7 +1,7 @@
 import logging
 import math
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, Request
@@ -12,20 +12,32 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.errors import ApiError
 from app.api.oauth import authenticate_access_token
-from app.device_adapter.dto import AdapterError, DeviceDescriptor, DeviceState
-from app.deps import ClassroomContext, classrooms
 from app.classroom_core.catalog import DEFAULT_CLASSROOM_ID
-from app.security.classroom_access import provider_classroom_ids
+from app.deps import ClassroomContext, classrooms
+from app.device_adapter.dto import AdapterError, DeviceDescriptor, DeviceState
 from app.mode_engine.exceptions import EngineError, ModeNotFoundError
-from app.observability.audit import audit_request, commit_with_audit, request_actor, set_actor
-from app.observability.metrics import record_failed_provider_action, record_provider_action
+from app.observability.audit import (
+    audit_request,
+    commit_with_audit,
+    request_actor,
+    set_actor,
+)
+from app.observability.metrics import (
+    record_failed_provider_action,
+    record_provider_action,
+)
 from app.provider import virtual_modes
-from app.provider.allowlist import is_capability_allowed, is_property_allowed, is_type_allowed
+from app.provider.allowlist import (
+    is_capability_allowed,
+    is_property_allowed,
+    is_type_allowed,
+)
 from app.provider.mapping import (
     to_yandex_action_capability,
     to_yandex_device,
     to_yandex_query_state,
 )
+from app.security.classroom_access import provider_classroom_ids
 from app.security.rate_limit import provider_api_limit
 from app.storage.db import get_session
 from app.storage.models import OAuthGrantORM
@@ -190,7 +202,7 @@ def _append_action_result(
             "status": capability["state"]["action_result"]["status"],
             "error_code": capability["state"]["action_result"].get("error_code"),
         }
-        for command, capability in zip(detail["commands"], result["capabilities"])
+        for command, capability in zip(detail["commands"], result["capabilities"], strict=True)
     ]
     detail["outcome"] = "failure" if detail.get("error_code") else "success"
     results.append(result)
@@ -330,7 +342,7 @@ async def action(
         actor=request_actor(request), results=audit_results, classroom_ids=request.state.provider_classroom_ids,
     )
     results: list[dict[str, Any]] = []
-    for requested, detail in zip(body.payload.devices, audit_results):
+    for requested, detail in zip(body.payload.devices, audit_results, strict=True):
         resolved = _resolve_device(request, requested.id)
         if resolved is None:
             _append_action_result(request, results, audit_results, detail,
@@ -424,6 +436,7 @@ async def action(
                                   _failed_capabilities(response_device, _mode_error(exc), detail))
             continue
         except Exception:
+            logger.exception("Provider action failed for device %s", requested.id)
             _append_action_result(
                 request, results, audit_results, detail,
                 _failed_capabilities(response_device, "INTERNAL_ERROR", detail),
@@ -629,7 +642,7 @@ async def unlink(
     audit.append(
         {
             "event": "linking_revoked",
-            "ts": datetime.now(timezone.utc).isoformat(),
+            "ts": datetime.now(UTC).isoformat(),
             "user_id_masked": f"{identity.user_id[:2]}***{identity.user_id[-2:]}"
             if len(identity.user_id) > 3
             else "***",

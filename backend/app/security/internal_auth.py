@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import hmac
 import secrets
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-from typing import Callable
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from fastapi import Depends, Header, Request
@@ -12,11 +12,11 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.errors import ApiError
+from app.api.oauth import _as_utc, _hash
 from app.config import settings
+from app.observability.audit import audit_request, commit_with_audit, set_actor
 from app.storage.db import get_session
 from app.storage.models import OAuthGrantORM, TeacherAccountORM
-from app.observability.audit import audit_request, commit_with_audit, set_actor
-from app.api.oauth import _as_utc, _hash
 
 INTERNAL_CLIENT_ID = "smart-classroom-internal"
 INTERNAL_SCOPE_PREFIX = "role:"
@@ -56,7 +56,7 @@ async def issue_internal_tokens(
     display_name: str | None = None,
     request: Request | None = None,
 ) -> dict[str, object]:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     family_id = family_id or str(uuid4())
     access_token = secrets.token_urlsafe(48)
     refresh_token = secrets.token_urlsafe(48)
@@ -148,7 +148,7 @@ async def get_current_internal_user(
         or grant.kind != "app_access"
         or grant.client_id != INTERNAL_CLIENT_ID
         or grant.revoked
-        or _as_utc(grant.expires_at) <= datetime.now(timezone.utc)
+        or _as_utc(grant.expires_at) <= datetime.now(UTC)
     ):
         raise ApiError("unauthorized", "Сессия истекла. Войдите снова.")
     account = await session.scalar(
@@ -204,7 +204,7 @@ async def rotate_internal_refresh_token(
             OAuthGrantORM.client_id == INTERNAL_CLIENT_ID,
             OAuthGrantORM.consumed.is_(False),
             OAuthGrantORM.revoked.is_(False),
-            OAuthGrantORM.expires_at > datetime.now(timezone.utc),
+            OAuthGrantORM.expires_at > datetime.now(UTC),
         )
         .values(consumed=True)
         .returning(OAuthGrantORM)

@@ -3,7 +3,7 @@
 import asyncio
 import json
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -11,7 +11,8 @@ import pytest
 from sqlalchemy import text, update
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from app.classroom_core.catalog import DEFAULT_CLASSROOM_ID as A, SECOND_CLASSROOM_ID as B
+from app.classroom_core.catalog import DEFAULT_CLASSROOM_ID as A
+from app.classroom_core.catalog import SECOND_CLASSROOM_ID as B
 from app.config import settings
 from app.deps import classrooms, run_repository
 from app.main import app
@@ -217,7 +218,7 @@ def test_legacy_fault_delete_remains_idempotent_for_second_room_operator(admin, 
     headers = login_headers(admin, account)
     if expire_before_delete:
         stored_fault = next(item for item in classrooms[B].adapter.list_faults() if item.id == fault["id"])
-        stored_fault.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        stored_fault.expires_at = datetime.now(UTC) - timedelta(seconds=1)
     for _ in range(2):
         response = admin.delete(f"/api/v1/operator/simulator/faults/{fault['id']}", headers=headers)
         assert response.status_code == 200, response.text

@@ -30,7 +30,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
       - name: Build backend image
-        run: docker build -t backend:test ./backend
+        run: docker build --pull -t backend:test ./backend
       - name: Run Trivy scanner on backend image
         uses: aquasecurity/trivy-action@master
         with:

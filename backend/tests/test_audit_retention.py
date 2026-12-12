@@ -2,7 +2,7 @@
 
 import asyncio
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -14,7 +14,13 @@ from app.config import Settings, settings
 from app.main import app
 from app.observability import audit_retention
 from app.storage.db import SessionLocal, engine
-from app.storage.models import AuditEventORM, OAuthGrantORM, RunORM, RunStepORM, TeacherAccountORM
+from app.storage.models import (
+    AuditEventORM,
+    OAuthGrantORM,
+    RunORM,
+    RunStepORM,
+    TeacherAccountORM,
+)
 
 
 def _audit_event(request_id: str, occurred_at: datetime) -> AuditEventORM:
@@ -29,7 +35,7 @@ def _audit_event(request_id: str, occurred_at: datetime) -> AuditEventORM:
 @pytest.mark.parametrize("days", [7, 30])
 def test_retention_keeps_exact_boundary_and_other_tables(monkeypatch, days: int) -> None:
     monkeypatch.setattr(settings, "AUDIT_RETENTION_DAYS", days)
-    now = datetime(2026, 12, 7, 12, tzinfo=timezone.utc)
+    now = datetime(2026, 12, 7, 12, tzinfo=UTC)
     cutoff = now - timedelta(days=days)
 
     async def check() -> None:
@@ -70,7 +76,7 @@ def test_retention_keeps_exact_boundary_and_other_tables(monkeypatch, days: int)
 
 
 def test_retention_deletes_large_backlog_in_bounded_transactions() -> None:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     old = now - timedelta(days=settings.AUDIT_RETENTION_DAYS + 1)
     deleted_per_statement = []
 
@@ -96,7 +102,7 @@ def test_retention_deletes_large_backlog_in_bounded_transactions() -> None:
 
 
 def test_application_starts_cleanup_without_waiting_for_next_day(monkeypatch) -> None:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     completed = threading.Event()
     cleanup = audit_retention.delete_expired_audit_events
     deleted_counts = []

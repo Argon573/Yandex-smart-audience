@@ -4,7 +4,7 @@
 в ответе на создание/сброс. Удаление и отключение отзывают сессии панели.
 """
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -22,6 +22,7 @@ from app.security.accounts import (
     is_valid_email,
     normalize_email,
 )
+from app.security.classroom_access import validate_classroom_ids
 from app.security.internal_auth import (
     InternalUser,
     get_current_internal_user,
@@ -31,7 +32,6 @@ from app.security.internal_auth import (
 from app.security.passwords import hash_password
 from app.storage.db import get_session
 from app.storage.models import AuditEventORM, OAuthGrantORM, TeacherAccountORM
-from app.security.classroom_access import validate_classroom_ids
 
 require_admin = require_roles("admin")
 
@@ -136,7 +136,7 @@ async def create_user(
         panel_role=body.panel_role,
         yandex_enabled=body.yandex_enabled,
         password=temporary_password,
-        created_at=datetime.now(timezone.utc),
+        created_at=datetime.now(UTC),
     )
     session.add(account)
     account.classroom_ids = classroom_ids
@@ -241,8 +241,8 @@ async def list_audit(
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
     """Read-only audit, newest first. Datetimes without an offset mean UTC."""
-    since = since.replace(tzinfo=since.tzinfo or timezone.utc).astimezone(timezone.utc) if since else None
-    until = until.replace(tzinfo=until.tzinfo or timezone.utc).astimezone(timezone.utc) if until else None
+    since = since.replace(tzinfo=since.tzinfo or UTC).astimezone(UTC) if since else None
+    until = until.replace(tzinfo=until.tzinfo or UTC).astimezone(UTC) if until else None
     if since and until and since > until:
         raise ApiError("invalid_value", "Начало периода должно быть не позже конца.")
     filters = []
@@ -263,7 +263,7 @@ async def list_audit(
     return {
         "items": [{
             "id": row.id,
-            "occurred_at": row.occurred_at.replace(tzinfo=row.occurred_at.tzinfo or timezone.utc).isoformat(),
+            "occurred_at": row.occurred_at.replace(tzinfo=row.occurred_at.tzinfo or UTC).isoformat(),
             **{name: getattr(row, name) for name in (
                 "actor_type", "actor_id", "actor_name", "actor_role", "action", "target_type",
                 "target_id", "outcome", "http_method", "path", "status_code", "request_id",

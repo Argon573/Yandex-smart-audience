@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 
@@ -10,7 +10,7 @@ def _target(device_id: str, state: dict[str, object], source: str = "manual") ->
     return DeviceState(
         device_id=device_id,
         state=state,
-        updated_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(UTC),
         source=source,
     )
 
