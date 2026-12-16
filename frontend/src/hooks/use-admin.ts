@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import {
+  createClassroom,
   createUser,
   deleteUser,
   listAudit,
@@ -8,7 +9,7 @@ import {
   resetUserPassword,
   updateUser,
 } from '@/api/admin'
-import type { CreateUserBody, UpdateUserBody } from '@/types/admin'
+import type { CreateClassroomBody, CreateUserBody, UpdateUserBody } from '@/types/admin'
 
 export function useAdminUsers() {
   return useQuery({
@@ -30,6 +31,17 @@ export function useCreateUser() {
     mutationFn: (body: CreateUserBody) => createUser(body),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['admin-users'] })
+      void queryClient.invalidateQueries({ queryKey: ['admin-audit'] })
+    },
+  })
+}
+
+export function useCreateClassroom() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (body: CreateClassroomBody) => createClassroom(body),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['classrooms'] })
       void queryClient.invalidateQueries({ queryKey: ['admin-audit'] })
     },
   })

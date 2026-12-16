@@ -1,19 +1,24 @@
-"""Управление учётными записями преподавателей/операторов (роль admin).
+"""Управление учётными записями и каталогом аудиторий (роль admin).
 
 Пароли хранятся только scrypt-хэшем; временный пароль возвращается один раз
 в ответе на создание/сброс. Удаление и отключение отзывают сессии панели.
+Созданные аудитории сохраняются в БД и получают отдельный runtime-симулятор.
 """
 
+import asyncio
 from datetime import UTC, datetime
 from typing import Any, Literal
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.errors import ApiError
 from app.config import settings
+from app.deps import build_classroom_context, classrooms
 from app.observability.audit import audit_request, commit_with_audit
 from app.security.accounts import (
     build_account,
@@ -31,7 +36,7 @@ from app.security.internal_auth import (
 )
 from app.security.passwords import hash_password
 from app.storage.db import get_session
-from app.storage.models import AuditEventORM, OAuthGrantORM, TeacherAccountORM
+from app.storage.models import AuditEventORM, ClassroomORM, OAuthGrantORM, TeacherAccountORM
 
 require_admin = require_roles("admin")
 
@@ -64,6 +69,29 @@ class UpdateUserBody(BaseModel):
     classroom_ids: list[str] | None = Field(default=None, max_length=200)
 
 
+class CreateClassroomBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=200)
+
+
+def _classroom_registry_lock(request: Request) -> asyncio.Lock:
+    """Serialize catalog creation without binding a global lock to one event loop."""
+    loop = asyncio.get_running_loop()
+    current = getattr(request.app.state, "classroom_registry_lock", None)
+    if current is None or current[0] is not loop:
+        current = (loop, asyncio.Lock())
+        request.app.state.classroom_registry_lock = current
+    return current[1]
+
+
+async def _classroom_name_exists(session: AsyncSession, normalized: str) -> bool:
+    if any(room.name.strip().casefold() == normalized for room in classrooms.values()):
+        return True
+    stored_names = await session.scalars(select(ClassroomORM.name))
+    return any(name.strip().casefold() == normalized for name in stored_names)
+
+
 def _serialize(account: TeacherAccountORM) -> dict[str, Any]:
     return {
         "id": account.id,
@@ -82,6 +110,48 @@ async def _get_account(session: AsyncSession, user_id: str) -> TeacherAccountORM
     if account is None:
         raise ApiError("not_found", "Учётная запись не найдена.")
     return account
+
+
+@router.post("/classrooms", status_code=201)
+async def create_classroom(
+    body: CreateClassroomBody,
+    request: Request,
+    user: InternalUser = Depends(require_admin),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    """Create a persisted simulator-backed classroom with no implicit access grants."""
+    name = " ".join(body.name.split())
+    if not 2 <= len(name) <= 80:
+        raise ApiError("invalid_value", "Название аудитории должно содержать от 2 до 80 символов.")
+    normalized = name.casefold()
+    async with _classroom_registry_lock(request):
+        if await _classroom_name_exists(session, normalized):
+            raise ApiError("already_exists", "Аудитория с таким названием уже существует.")
+        classroom_id = str(uuid4())
+        context = build_classroom_context(classroom_id, name)
+        session.add(ClassroomORM(
+            id=classroom_id,
+            name=name,
+            adapter_kind="simulator",
+            created_at=datetime.now(UTC),
+            created_by=user.email,
+        ))
+        audit_request(
+            request, action="classroom.created", target_type="classroom",
+            target_id=classroom_id, name=name, adapter_kind="simulator",
+        )
+        try:
+            await commit_with_audit(session, request, status_code=201)
+        except IntegrityError as exc:
+            await session.rollback()
+            raise ApiError("already_exists", "Аудитория с таким названием уже существует.") from exc
+        classrooms[classroom_id] = context
+    states = await context.adapter.read()
+    return {
+        "id": classroom_id,
+        "name": name,
+        "state_version": sum(item.state_version for item in states.values()),
+    }
 
 
 @router.get("/users")
