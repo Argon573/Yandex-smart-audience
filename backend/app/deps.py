@@ -2,7 +2,7 @@
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from sqlalchemy import select
 
@@ -44,7 +44,7 @@ classrooms = {
 
 async def init_classroom_registry() -> None:
     """Seed starter rooms and load persisted classrooms into the runtime registry."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     async with SessionLocal() as session:
         existing_ids = set(await session.scalars(select(ClassroomORM.id)))
         missing = [

@@ -24,7 +24,12 @@ from app.observability.metrics import reset_provider_actions
 from app.provider import virtual_modes
 from app.security.rate_limit import reset_rate_limits
 from app.storage.db import SessionLocal
-from app.storage.models import AuditEventORM, ClassroomORM, OAuthGrantORM, TeacherAccountORM
+from app.storage.models import (
+    AuditEventORM,
+    ClassroomORM,
+    OAuthGrantORM,
+    TeacherAccountORM,
+)
 
 
 def _clear_run_db() -> None:

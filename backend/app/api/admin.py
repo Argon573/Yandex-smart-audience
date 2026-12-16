@@ -36,7 +36,12 @@ from app.security.internal_auth import (
 )
 from app.security.passwords import hash_password
 from app.storage.db import get_session
-from app.storage.models import AuditEventORM, ClassroomORM, OAuthGrantORM, TeacherAccountORM
+from app.storage.models import (
+    AuditEventORM,
+    ClassroomORM,
+    OAuthGrantORM,
+    TeacherAccountORM,
+)
 
 require_admin = require_roles("admin")
 
