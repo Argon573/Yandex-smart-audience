@@ -103,6 +103,18 @@ ADMIN_PAGE = """<!DOCTYPE html>
 <section id="panel-view" class="hidden" style="margin-top:16px">
   <div id="notice"></div>
 
+  <div class="card" style="margin-bottom:16px">
+    <h2 style="margin-top:0">Новая аудитория</h2>
+    <form class="create-grid" id="classroom-create-form">
+      <label>Название <input type="text" id="classroom-new-name" maxlength="80" required placeholder="Аудитория 303"></label>
+      <button id="classroom-create-button" type="submit">Создать аудиторию</button>
+    </form>
+    <div class="muted" style="margin-top:8px">
+      Новая аудитория получит отдельный симулятор с тем же набором приборов.
+      Доступы преподавателям и операторам выдаются в таблице ниже.
+    </div>
+  </div>
+
   <div class="card">
     <h2 style="margin-top:0">Новая учётная запись</h2>
     <form class="create-grid" id="create-form">
@@ -173,6 +185,7 @@ ADMIN_PAGE = """<!DOCTYPE html>
       </div>
     </form>
     <datalist id="audit-actions">
+      <option value="classroom.created"></option>
       <option value="user.created"></option><option value="user.updated"></option>
       <option value="user.deleted"></option><option value="user.password_reset"></option>
       <option value="auth.login"></option><option value="auth.logout"></option>
@@ -215,10 +228,14 @@ ADMIN_PAGE = """<!DOCTYPE html>
   const newClassroomOptions = document.getElementById('new-classroom-options');
   const newClassroomHint = document.getElementById('new-classroom-hint');
   const createButton = document.getElementById('create-user');
+  const classroomCreateForm = document.getElementById('classroom-create-form');
+  const classroomNewName = document.getElementById('classroom-new-name');
+  const classroomCreateButton = document.getElementById('classroom-create-button');
   let classroomCatalog = [];
   let classroomsReady = false;
   let classroomError = '';
   let creatingUser = false;
+  let creatingClassroom = false;
   let usersRequestVersion = 0;
   const auditView = document.getElementById('audit-view');
   const auditForm = document.getElementById('audit-filters');
@@ -251,6 +268,9 @@ ADMIN_PAGE = """<!DOCTYPE html>
     classroomError = '';
     usersBody.innerHTML = '';
     newClassroomOptions.innerHTML = '';
+    classroomCreateForm.reset();
+    creatingClassroom = false;
+    classroomCreateButton.disabled = false;
     updateClassroomControls();
     clearAudit();
     if (message) renderNotice(message, 'error');
@@ -605,6 +625,40 @@ ADMIN_PAGE = """<!DOCTYPE html>
       showPanel();
     } catch (error) {
       renderNotice('Не удалось войти: ' + escapeHtml(error.message), 'error');
+    }
+  });
+
+  classroomCreateForm.addEventListener('submit', async function (event) {
+    event.preventDefault();
+    if (creatingClassroom) return;
+    const name = classroomNewName.value.trim();
+    if (name.length < 2) {
+      renderNotice('Укажите название аудитории (минимум 2 символа).', 'error');
+      return;
+    }
+    creatingClassroom = true;
+    classroomCreateButton.disabled = true;
+    try {
+      const created = await api('/api/v1/admin/classrooms', {
+        method: 'POST',
+        body: { name: name },
+      });
+      renderNotice(
+        'Создана аудитория <b>' + escapeHtml(created.name) + '</b>. ID: <code>' +
+        escapeHtml(created.id) + '</code>. Доступы можно выдать в таблице ниже.',
+        'secret'
+      );
+      classroomCreateForm.reset();
+      await loadUsers();
+      loadAudit(true);
+    } catch (error) {
+      if (error.message !== 'unauthorized') {
+        renderNotice(escapeHtml(error.message), 'error');
+        loadAudit(true);
+      }
+    } finally {
+      creatingClassroom = false;
+      classroomCreateButton.disabled = false;
     }
   });
 

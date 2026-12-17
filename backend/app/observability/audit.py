@@ -28,6 +28,7 @@ _ACTIONS = {
     "login": "auth.login", "refresh": "auth.refresh", "logout": "auth.logout", "me": "auth.me",
     "list_users": "user.list", "create_user": "user.created", "update_user": "user.updated",
     "reset_password": "user.password_reset", "delete_user": "user.deleted", "list_audit": "audit.viewed",
+    "create_classroom": "classroom.created",
     "device_command": "device.command", "preview_mode": "mode.preview", "create_run": "run.requested",
     "inject_fault": "operator.fault_created", "delete_fault": "operator.fault_removed",
     "set_occupancy": "operator.occupancy_changed", "reset_simulator": "operator.simulator_reset",

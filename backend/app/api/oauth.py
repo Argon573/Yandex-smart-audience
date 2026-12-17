@@ -300,11 +300,12 @@ async def authorize_submit(
 
 
 def _selection_page(consent_token: str, classroom_ids: list[str]) -> str:
-    from app.classroom_core.catalog import CLASSROOM_NAMES
+    from app.deps import classrooms
 
     choices = "".join(
         f'<label><input type="checkbox" name="classroom_ids" value="{_safe_template(item)}">'
-        f'{_safe_template(CLASSROOM_NAMES[item])}</label><br>' for item in classroom_ids
+        f'{_safe_template(classrooms[item].name if item in classrooms else item)}</label><br>'
+        for item in classroom_ids
     )
     return (
         '<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><title>Аудитории для Алисы</title></head>'
