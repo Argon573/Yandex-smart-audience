@@ -1,3 +1,5 @@
+import { formatRelativeSeconds } from '@/lib/utils'
+import { useTelemetryStore } from '@/stores/telemetry-store'
 import type { DevicePayload, ZonePayload } from '@/types/api'
 
 interface PlanTabProps {
@@ -38,7 +40,16 @@ function boardText(board?: DevicePayload, screen?: DevicePayload): string {
 }
 
 export function PlanTab({ zones }: PlanTabProps) {
+  const nowTick = useTelemetryStore((state) => state.nowTick)
   const device = devicesById(zones)
+  const allDevices = zones.flatMap((zone) => zone.devices)
+  const sensors = allDevices.filter((item) => item.managability === 'readonly')
+  const latestUpdatedAt = allDevices
+    .map((item) => item.updated_at)
+    .filter(Boolean)
+    .sort()
+    .at(-1)
+  const freshness = formatRelativeSeconds(latestUpdatedAt, nowTick)
   const mainLight = lightText(device.D05)
   const rearLight = lightText(device.D06)
   const blinds = blindsText(device.D07)
@@ -50,6 +61,9 @@ export function PlanTab({ zones }: PlanTabProps) {
       <div>
         <h2 className="text-xl font-bold md:text-2xl">План аудитории</h2>
         <p className="mt-1 text-sm text-app-muted">Схема комнаты и текущие настройки по зонам</p>
+        <p className="mt-1 text-xs text-app-muted">
+          Зон: {zones.length} · устройств: {allDevices.length} · датчиков: {sensors.length} · {freshness.label}
+        </p>
       </div>
 
       <div className="mx-auto w-full max-w-xl overflow-hidden rounded-[28px] bg-white p-3 shadow-sm md:p-4">

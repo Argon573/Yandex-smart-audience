@@ -6,8 +6,8 @@ export const DEVICE_LABELS: Record<string, string> = {
   D02: 'Проектор',
   D03: 'Проекционный экран',
   D04: 'Аудиосистема',
-  D05: 'Свет основной зоны',
-  D06: 'Свет фоновой зоны',
+  D05: 'Свет ряд 1',
+  D06: 'Свет ряд 2',
   D07: 'Жалюзи',
   D08: 'Кондиционер',
   D09: 'Датчик климата',
@@ -25,6 +25,12 @@ export function formatDeviceState(state: Record<string, unknown>, status?: strin
   if (status === 'unavailable') return 'Недоступно'
   if (typeof state.motion === 'string') {
     return state.motion === 'detected' ? 'Движение' : 'Тихо'
+  }
+  if (typeof state.open === 'string') {
+    return state.open === 'opened' ? 'Открыта' : 'Закрыта'
+  }
+  if (typeof state.temperature === 'number' && typeof state.humidity === 'number') {
+    return `${state.temperature}°C · ${state.humidity}%`
   }
   if (typeof state.brightness === 'number') {
     return state.on === false ? 'Выкл' : `Вкл · ${state.brightness}%`

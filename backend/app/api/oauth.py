@@ -33,25 +33,204 @@ ACCESS_TTL_SECONDS = 3600
 AUTH_CODE_TTL_SECONDS = 60
 SCOPE = "classroom:control"
 
+_AUTH_PAGE_STYLE = """
+    :root { color-scheme: light; }
+    * { box-sizing: border-box; }
+    html { -webkit-text-size-adjust: 100%; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      min-height: 100dvh;
+      padding: 24px 16px calc(24px + env(safe-area-inset-bottom));
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      line-height: 1.45;
+      color: #1f2430;
+      background:
+        radial-gradient(circle at 15% 0%, #ede9fe 0, transparent 45%),
+        radial-gradient(circle at 100% 100%, #e0e7ff 0, transparent 40%),
+        #f6f5fb;
+    }
+    .card {
+      width: 100%;
+      max-width: 440px;
+      padding: clamp(22px, 5vw, 34px);
+      border: 1px solid rgba(109, 40, 217, .12);
+      border-radius: 26px;
+      background: #fff;
+      box-shadow: 0 18px 50px rgba(47, 31, 87, .12);
+    }
+    .card.wide { max-width: 560px; }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 18px;
+      padding: 6px 11px;
+      border-radius: 999px;
+      background: #f1ebff;
+      color: #5b21b6;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: .08em;
+      text-transform: uppercase;
+    }
+    .brand-mark {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 22px;
+      height: 22px;
+      border-radius: 8px;
+      background: #6d28d9;
+      color: #fff;
+      font-size: 13px;
+      letter-spacing: 0;
+    }
+    h1 {
+      margin: 0;
+      font-size: clamp(24px, 5vw, 30px);
+      line-height: 1.15;
+      letter-spacing: -.02em;
+    }
+    .lead {
+      margin: 10px 0 24px;
+      color: #6b7280;
+      font-size: 15px;
+    }
+    form { display: grid; gap: 16px; }
+    .field { display: grid; gap: 7px; font-size: 14px; font-weight: 600; color: #374151; }
+    .field input[type="email"], .field input[type="password"] {
+      width: 100%;
+      min-height: 50px;
+      padding: 13px 15px;
+      border: 1px solid #d8d5e3;
+      border-radius: 14px;
+      background: #faf9fe;
+      color: #1f2430;
+      font: inherit;
+      font-size: 16px;
+      font-weight: 400;
+      outline: none;
+      transition: border-color .15s, box-shadow .15s, background .15s;
+    }
+    .field input:focus {
+      border-color: #7c3aed;
+      background: #fff;
+      box-shadow: 0 0 0 4px rgba(124, 58, 237, .13);
+    }
+    .consent {
+      display: flex;
+      align-items: flex-start;
+      gap: 11px;
+      padding: 13px 14px;
+      border-radius: 14px;
+      background: #f7f5ff;
+      color: #4b5563;
+      font-size: 13px;
+      font-weight: 400;
+      cursor: pointer;
+    }
+    .consent input {
+      width: 20px;
+      height: 20px;
+      margin: 0;
+      flex: 0 0 auto;
+      accent-color: #6d28d9;
+    }
+    button[type="submit"] {
+      width: 100%;
+      min-height: 52px;
+      padding: 14px 18px;
+      border: 0;
+      border-radius: 15px;
+      background: linear-gradient(135deg, #7c3aed, #6d28d9);
+      color: #fff;
+      font: inherit;
+      font-size: 16px;
+      font-weight: 700;
+      cursor: pointer;
+      box-shadow: 0 8px 20px rgba(109, 40, 217, .22);
+      transition: transform .1s, filter .15s;
+    }
+    button[type="submit"]:hover { filter: brightness(1.04); }
+    button[type="submit"]:active { transform: translateY(1px); }
+    .note {
+      margin: 18px 0 0;
+      color: #8b8fa3;
+      font-size: 12px;
+      text-align: center;
+    }
+    .options { display: grid; gap: 10px; }
+    .option {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-height: 54px;
+      padding: 13px 15px;
+      border: 1px solid #e4e0f0;
+      border-radius: 16px;
+      background: #faf9fe;
+      color: #1f2430;
+      font-size: 15px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: border-color .15s, background .15s;
+    }
+    .option:has(input:checked) {
+      border-color: #8b5cf6;
+      background: #f5f0ff;
+    }
+    .option input {
+      width: 20px;
+      height: 20px;
+      margin: 0;
+      flex: 0 0 auto;
+      accent-color: #6d28d9;
+    }
+    @media (max-width: 420px) {
+      body { padding: 14px 12px calc(18px + env(safe-area-inset-bottom)); align-items: flex-start; }
+      .card { padding: 22px 18px; border-radius: 22px; }
+      .lead { margin-bottom: 20px; }
+    }
+"""
+
 LOGIN_PAGE = """
 <!DOCTYPE html>
 <html lang="ru">
-<head><meta charset="utf-8"><title>Вход — Умная аудитория</title></head>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Вход — Умная аудитория</title>
+  <style>__AUTH_STYLE__</style>
+</head>
 <body>
-  <h1>Умная аудитория — вход</h1>
-  <p>Войдите, чтобы выбрать доступные аудитории для Алисы.</p>
-  <form method="post" action="/oauth/authorize">
-    <input type="hidden" name="client_id" value="{client_id}">
-    <input type="hidden" name="redirect_uri" value="{redirect_uri}">
-    <input type="hidden" name="state" value="{state}">
-    <input type="hidden" name="scope" value="{scope}">
-    <input type="hidden" name="flow_token" value="{flow_token}">
-    <label>Email <input type="email" name="email" required></label>
-    <label>Пароль <input type="password" name="password" required></label>
-    <label><input type="checkbox" name="consent" value="true" required>
-      Разрешаю подключение Алисы к доступным мне аудиториям</label>
-    <button type="submit">Войти и разрешить</button>
-  </form>
+  <main class="card">
+    <div class="brand"><span class="brand-mark">✦</span> Умная аудитория</div>
+    <h1>Вход для подключения Алисы</h1>
+    <p class="lead">Войдите локальной учётной записью, чтобы выбрать доступные аудитории для Алисы.</p>
+    <form method="post" action="/oauth/authorize">
+      <input type="hidden" name="client_id" value="{client_id}">
+      <input type="hidden" name="redirect_uri" value="{redirect_uri}">
+      <input type="hidden" name="state" value="{state}">
+      <input type="hidden" name="scope" value="{scope}">
+      <input type="hidden" name="flow_token" value="{flow_token}">
+      <label class="field">Email
+        <input type="email" name="email" required autocomplete="username" inputmode="email" placeholder="teacher@university.ru">
+      </label>
+      <label class="field">Пароль
+        <input type="password" name="password" required autocomplete="current-password" placeholder="Введите пароль">
+      </label>
+      <label class="consent">
+        <input type="checkbox" name="consent" value="true" required>
+        <span>Разрешаю подключение Алисы к доступным мне аудиториям</span>
+      </label>
+      <button type="submit">Войти и разрешить</button>
+    </form>
+    <p class="note">Данные вводятся на сервере Умной аудитории. Пароль не передаётся в Яндекс.</p>
+  </main>
 </body>
 </html>
 """
@@ -182,12 +361,14 @@ async def authorize(
         )
         audit_request(request, outcome="success")
         await commit_with_audit(session, request)
-    return LOGIN_PAGE.format(
-        client_id=_safe_template(client_id),
-        redirect_uri=_safe_template(redirect_uri),
-        state=_safe_template(state),
-        scope=_safe_template(scope),
-        flow_token=_safe_template(flow_token),
+    return (
+        LOGIN_PAGE
+        .replace("__AUTH_STYLE__", _AUTH_PAGE_STYLE)
+        .replace("{client_id}", _safe_template(client_id))
+        .replace("{redirect_uri}", _safe_template(redirect_uri))
+        .replace("{state}", _safe_template(state))
+        .replace("{scope}", _safe_template(scope))
+        .replace("{flow_token}", _safe_template(flow_token))
     )
 
 
@@ -303,18 +484,34 @@ def _selection_page(consent_token: str, classroom_ids: list[str]) -> str:
     from app.deps import classrooms
 
     choices = "".join(
-        f'<label><input type="checkbox" name="classroom_ids" value="{_safe_template(item)}">'
-        f'{_safe_template(classrooms[item].name if item in classrooms else item)}</label><br>'
+        '<label class="option">'
+        f'<input type="checkbox" name="classroom_ids" value="{_safe_template(item)}">'
+        f'<span>{_safe_template(classrooms[item].name if item in classrooms else item)}</span>'
+        '</label>'
         for item in classroom_ids
     )
     return (
-        '<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><title>Аудитории для Алисы</title></head>'
-        '<body><h1>Выберите аудитории для Алисы</h1><p>Будут доступны только выбранные аудитории.</p>'
+        '<!DOCTYPE html><html lang="ru"><head>'
+        '<meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        '<title>Аудитории для Алисы</title>'
+        f'<style>{_AUTH_PAGE_STYLE}</style>'
+        '</head><body>'
+        '<main class="card wide">'
+        '<div class="brand"><span class="brand-mark">✦</span> Умная аудитория</div>'
+        '<h1>Выберите аудитории для Алисы</h1>'
+        '<p class="lead">Можно выбрать одну или несколько аудиторий. '
+        'Алиса будет управлять только отмеченными.</p>'
         '<form method="post" action="/oauth/authorize/consent">'
         f'<input type="hidden" name="consent_token" value="{_safe_template(consent_token)}">'
-        f'{choices}<label><input type="checkbox" name="consent" value="true" required>'
-        'Разрешаю Алисе управлять выбранными аудиториями</label>'
-        '<button type="submit">Подключить</button></form></body></html>'
+        f'<div class="options">{choices}</div>'
+        '<label class="consent"><input type="checkbox" name="consent" value="true" required>'
+        '<span>Разрешаю Алисе управлять выбранными аудиториями</span></label>'
+        '<button type="submit">Подключить</button>'
+        '</form>'
+        '<p class="note">Выбранные аудитории сохранятся в привязке. '
+        'Чтобы изменить набор, потребуется повторное подключение.</p>'
+        '</main></body></html>'
     )
 
 
