@@ -27,7 +27,7 @@ from app.api.errors import (
     validation_error_handler,
 )
 from app.config import settings
-from app.deps import classrooms, run_repository
+from app.deps import classrooms, init_classroom_registry, run_repository
 from app.observability.audit import AuditMiddleware
 from app.observability.audit_retention import audit_retention_worker
 from app.observability.middleware import RequestIdMiddleware
@@ -88,7 +88,7 @@ OPENAPI_TAGS = [
     {"name": "auth", "description": "C-07: login/refresh/logout/me (панель + учётки из БД)."},
     {
         "name": "admin",
-        "description": "Управление учётными записями и просмотр аудита (только роль admin).",
+        "description": "Управление учётными записями и аудиториями, просмотр аудита (только роль admin).",
     },
     {"name": "assistant", "description": "Связка с Алисой: link, устройства, голосовые команды."},
     {
@@ -115,13 +115,14 @@ BASE_ERROR_RESPONSES = error_responses(
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """Старт: создание таблиц журнала runs/run_steps (Task 1, БД)."""
     await run_repository.init_db()
-    for room in classrooms.values():
+    await init_classroom_registry()
+    for room in list(classrooms.values()):
         await room.engine.recover_interrupted_runs()
     try:
         async with audit_retention_worker():
             yield
     finally:
-        for room in classrooms.values():
+        for room in list(classrooms.values()):
             await room.engine.shutdown()
 
 

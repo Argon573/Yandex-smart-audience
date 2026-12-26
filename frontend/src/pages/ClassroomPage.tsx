@@ -8,6 +8,7 @@ import { PhoneChrome } from '@/components/layout/PhoneChrome'
 import { SegmentedTabs } from '@/components/layout/SegmentedTabs'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
+import { useClockTick } from '@/hooks/use-clock-tick'
 import { useModes } from '@/hooks/use-modes'
 import { useRoomPlan } from '@/hooks/use-room'
 import { useSessionUser } from '@/hooks/use-session'
@@ -19,6 +20,7 @@ export function ClassroomPage() {
   const { classroomId = '' } = useParams()
   const navigate = useNavigate()
   const session = useSessionUser()
+  useClockTick()
   const room = useRoomPlan(classroomId)
   const modes = useModes(classroomId)
 

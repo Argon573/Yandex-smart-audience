@@ -16,6 +16,7 @@ from app.observability import audit_retention
 from app.storage.db import SessionLocal, engine
 from app.storage.models import (
     AuditEventORM,
+    ClassroomORM,
     OAuthGrantORM,
     RunORM,
     RunStepORM,
@@ -54,6 +55,10 @@ def test_retention_keeps_exact_boundary_and_other_tables(monkeypatch, days: int)
                     client_id="test-client", user_id="retained@example.test", scope="role:teacher",
                     created_at=cutoff - timedelta(days=100), expires_at=now + timedelta(days=1),
                 ),
+                ClassroomORM(
+                    id="retained-classroom", name="Аудитория для retention", adapter_kind="simulator",
+                    created_at=cutoff - timedelta(days=100), created_by="test",
+                ),
                 RunORM(
                     id="retained-run", mode_id="arrival", classroom_id=DEFAULT_CLASSROOM_ID,
                     status="applied", created_at=cutoff - timedelta(days=100),
@@ -69,6 +74,7 @@ def test_retention_keeps_exact_boundary_and_other_tables(monkeypatch, days: int)
             assert remaining == {"boundary", "recent", "future"}
             assert await session.get(TeacherAccountORM, "retained-account") is not None
             assert await session.get(OAuthGrantORM, "retained-grant") is not None
+            assert await session.get(ClassroomORM, "retained-classroom") is not None
             run = await session.get(RunORM, "retained-run")
             assert run is not None and len(run.steps) == 1
 

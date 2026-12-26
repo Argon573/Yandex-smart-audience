@@ -19,6 +19,9 @@ jobs:
       - name: Check import
         working-directory: ./backend
         run: python -c "import app.main"
+      - name: Run backend tests
+        working-directory: ./backend
+        run: python -m pytest -q
 
   build-frontend:
     runs-on: ubuntu-latest

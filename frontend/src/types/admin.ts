@@ -76,6 +76,10 @@ export interface ClassroomSummary {
   state_version: number
 }
 
+export interface CreateClassroomBody {
+  name: string
+}
+
 export interface ClassroomList {
   items: ClassroomSummary[]
   total: number

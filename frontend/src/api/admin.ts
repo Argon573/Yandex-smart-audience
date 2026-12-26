@@ -3,6 +3,8 @@ import type {
   AdminUser,
   AdminUserList,
   AuditList,
+  ClassroomSummary,
+  CreateClassroomBody,
   CreateUserBody,
   CreatedUser,
   PasswordResetResult,
@@ -15,6 +17,10 @@ export function listUsers(limit = 100, offset = 0): Promise<AdminUserList> {
 
 export function createUser(body: CreateUserBody): Promise<CreatedUser> {
   return apiRequest('/api/v1/admin/users', { method: 'POST', body })
+}
+
+export function createClassroom(body: CreateClassroomBody): Promise<ClassroomSummary> {
+  return apiRequest('/api/v1/admin/classrooms', { method: 'POST', body })
 }
 
 export function updateUser(userId: string, body: UpdateUserBody): Promise<AdminUser> {

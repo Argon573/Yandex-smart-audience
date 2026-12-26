@@ -11,19 +11,36 @@ export function formatRelativeSeconds(updatedAt: string | null | undefined, nowM
   label: string
 } {
   if (!updatedAt) {
-    return { seconds: Number.POSITIVE_INFINITY, stale: true, label: 'данные устарели' }
+    return {
+      seconds: Number.POSITIVE_INFINITY,
+      stale: true,
+      label: 'время обновления неизвестно',
+    }
   }
 
   const then = Date.parse(updatedAt)
   if (Number.isNaN(then)) {
-    return { seconds: Number.POSITIVE_INFINITY, stale: true, label: 'данные устарели' }
+    return {
+      seconds: Number.POSITIVE_INFINITY,
+      stale: true,
+      label: 'время обновления неизвестно',
+    }
   }
 
   const seconds = Math.max(0, Math.floor((nowMs - then) / 1000))
-  if (seconds > 10) {
-    return { seconds, stale: true, label: 'данные устарели' }
+  const stale = seconds > 30
+  if (seconds <= 60) {
+    return { seconds, stale, label: `обновлено ${seconds} с назад` }
   }
-  return { seconds, stale: false, label: `обновлено ${seconds} с назад` }
+  const absolute = new Date(then).toLocaleString('ru-RU', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  })
+  return { seconds, stale, label: `обновлено ${absolute}` }
 }
 
 export function createIdempotencyKey(prefix = 'run'): string {

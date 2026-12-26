@@ -74,6 +74,18 @@ class RunStepORM(Base):
     run: Mapped[RunORM] = relationship(back_populates="steps")
 
 
+class ClassroomORM(Base):
+    """Persistent classroom catalog; runtime simulators are built from these rows."""
+
+    __tablename__ = "classrooms"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+    adapter_kind: Mapped[str] = mapped_column(String(32), nullable=False, default="simulator")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_by: Mapped[str] = mapped_column(String(254), nullable=False, default="")
+
+
 class OAuthGrantORM(Base):
     """OAuth code/token record; only token hashes are persisted."""
 

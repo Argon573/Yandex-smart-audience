@@ -9,6 +9,7 @@ import { Spinner } from '@/components/ui/spinner'
 import {
   useAdminAudit,
   useAdminUsers,
+  useCreateClassroom,
   useCreateUser,
   useDeleteUser,
   useResetPassword,
@@ -33,6 +34,7 @@ export function AdminPage() {
   const usersQuery = useAdminUsers()
   const auditQuery = useAdminAudit()
   const classroomsQuery = useClassrooms()
+  const createClassroom = useCreateClassroom()
   const createUser = useCreateUser()
   const updateUser = useUpdateUser()
   const deleteUser = useDeleteUser()
@@ -50,6 +52,9 @@ export function AdminPage() {
   const [tempPassword, setTempPassword] = useState<{ email: string; password: string } | null>(null)
   const [passwordCopied, setPasswordCopied] = useState(false)
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const [newRoomName, setNewRoomName] = useState('')
+  const [roomError, setRoomError] = useState('')
+  const [roomNotice, setRoomNotice] = useState('')
 
   const rooms = useMemo(() => {
     const fromApi = classroomsQuery.data?.items ?? []
@@ -170,6 +175,26 @@ export function AdminPage() {
     }
   }
 
+  async function submitRoom(event: FormEvent) {
+    event.preventDefault()
+    setRoomError('')
+    setRoomNotice('')
+    const trimmed = newRoomName.trim()
+    if (trimmed.length < 2) {
+      setRoomError('Укажите название аудитории (минимум 2 символа)')
+      return
+    }
+    try {
+      const created = await createClassroom.mutateAsync({ name: trimmed })
+      setNewRoomName('')
+      setRoomNotice(
+        `Аудитория «${created.name}» создана. Доступы можно выдать во вкладке «Люди».`,
+      )
+    } catch (cause) {
+      setRoomError(cause instanceof ApiError ? cause.message : 'Не удалось создать аудиторию')
+    }
+  }
+
   async function onResetPassword(user: AdminUser) {
     setError('')
     try {
@@ -262,7 +287,37 @@ export function AdminPage() {
       ) : null}
 
       {tab === 'rooms' ? (
-        <div className="grid gap-3 lg:grid-cols-2">
+        <div className="space-y-4">
+          <form onSubmit={submitRoom} className="rounded-3xl bg-white p-4 shadow-sm">
+            <h3 className="font-bold">Новая аудитория</h3>
+            <p className="mt-1 text-sm text-app-muted">
+              Создаётся отдельный симулятор с тем же набором приборов. Доступы пользователям
+              выдаются во вкладке «Люди».
+            </p>
+            <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+              <input
+                className="w-full flex-1 rounded-2xl border border-app-border bg-app-bg px-3.5 py-3 text-app-text outline-none focus:border-app-purple"
+                value={newRoomName}
+                onChange={(event) => setNewRoomName(event.target.value)}
+                placeholder="Аудитория 303"
+                maxLength={80}
+                aria-label="Название новой аудитории"
+              />
+              <Button
+                type="submit"
+                size="lg"
+                className="shrink-0"
+                disabled={createClassroom.isPending}
+              >
+                {createClassroom.isPending ? <Spinner className="text-white" /> : null}
+                Создать аудиторию
+              </Button>
+            </div>
+            {roomNotice ? <p className="mt-3 text-sm text-emerald-700">{roomNotice}</p> : null}
+            {roomError ? <p className="mt-3 text-sm text-app-danger">{roomError}</p> : null}
+          </form>
+
+          <div className="grid gap-3 lg:grid-cols-2">
           {rooms.map((room) => {
             const people = users.filter(
               (user) => user.active && user.classroom_ids.includes(room.id),
@@ -301,6 +356,7 @@ export function AdminPage() {
               </article>
             )
           })}
+          </div>
         </div>
       ) : null}
 

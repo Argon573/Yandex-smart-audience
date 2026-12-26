@@ -16,6 +16,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import delete
 
+from app.classroom_core.catalog import STARTER_CLASSROOM_IDS
 from app.config import settings
 from app.deps import classrooms, run_repository
 from app.main import app
@@ -23,7 +24,12 @@ from app.observability.metrics import reset_provider_actions
 from app.provider import virtual_modes
 from app.security.rate_limit import reset_rate_limits
 from app.storage.db import SessionLocal
-from app.storage.models import AuditEventORM, OAuthGrantORM, TeacherAccountORM
+from app.storage.models import (
+    AuditEventORM,
+    ClassroomORM,
+    OAuthGrantORM,
+    TeacherAccountORM,
+)
 
 
 def _clear_run_db() -> None:
@@ -49,9 +55,19 @@ def _clear_auth_db() -> None:
             await session.execute(delete(OAuthGrantORM))
             await session.execute(delete(TeacherAccountORM))
             await session.execute(delete(AuditEventORM))
+            await session.execute(
+                delete(ClassroomORM).where(ClassroomORM.id.not_in(tuple(STARTER_CLASSROOM_IDS)))
+            )
             await session.commit()
 
     asyncio.run(clear())
+
+
+def _clear_custom_classrooms() -> None:
+    """Remove runtime contexts created by a test; starter rooms always stay."""
+    for classroom_id in list(classrooms):
+        if classroom_id not in STARTER_CLASSROOM_IDS:
+            classrooms.pop(classroom_id, None)
 
 
 def _create_test_access_token() -> str:
@@ -119,6 +135,7 @@ def _create_test_yandex_access_token(scope: str = "classroom:control") -> str:
 @pytest.fixture(autouse=True)
 def _reset_simulator_state():
     """Чистый старт: seed + без faults + пустой журнал в памяти и в БД (AC-02)."""
+    _clear_custom_classrooms()
     for room in classrooms.values():
         room.engine._reset_all()
     reset_provider_actions()
@@ -160,6 +177,7 @@ def _reset_simulator_state():
         settings.APP_DEMO_ROLE,
         settings.ENFORCE_HTTPS,
     ) = old_settings
+    _clear_custom_classrooms()
     for room in classrooms.values():
         room.engine._reset_all()
     reset_provider_actions()

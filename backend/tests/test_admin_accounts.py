@@ -338,3 +338,5 @@ def test_admin_page_is_served(client: TestClient) -> None:
     assert "text/html" in response.headers["content-type"]
     assert "/api/v1/auth/login" in response.text
     assert "/api/v1/admin/users" in response.text
+    assert "/api/v1/admin/classrooms" in response.text
+    assert 'id="classroom-create-form"' in response.text
